@@ -296,6 +296,8 @@ struct FlowClassification {
     all_block: bool,
     all_inline: bool,
     all_out_of_flow: bool,
+    has_float: bool,
+    has_inline_positioned: bool,
     has_contents: bool,
     /// An in-flow inline-level child that is laid out in an anonymous block (text, or an inline box without block content).
     has_inline_level: bool,
@@ -307,6 +309,8 @@ impl Default for FlowClassification {
             all_block: true,
             all_inline: true,
             all_out_of_flow: true,
+            has_float: false,
+            has_inline_positioned: false,
             has_contents: false,
             has_inline_level: false,
         }
@@ -376,6 +380,13 @@ fn classify_flow_children(
             ) && matches!(float, Float::None);
 
             if !is_in_flow {
+                classification.has_float |= !matches!(float, Float::None);
+                classification.has_inline_positioned |= matches!(
+                    position,
+                    PositionProperty::Absolute | PositionProperty::Fixed
+                ) && style.is_some_and(|style| {
+                    style.get_box().original_display.outside() == DisplayOutside::Inline
+                });
                 continue;
             }
 
@@ -612,7 +623,11 @@ fn collect_layout_children_with_wrap(
                     .insert(NodeFlags::IS_INLINE_WITH_ONLY_BLOCK_CHILDREN);
             }
 
-            if classification.all_out_of_flow {
+            // An inline-positioned child needs a hypothetical line position
+            // beside floats even when there are no in-flow children.
+            let needs_float_line = cfg!(feature = "floats")
+                && classification.has_float && classification.has_inline_positioned;
+            if classification.all_out_of_flow && !needs_float_line {
                 // Contents-transparent: a display:contents child may be
                 // holding the out-of-flow elements (otherwise the contents
                 // node itself would be pushed as a layout box).

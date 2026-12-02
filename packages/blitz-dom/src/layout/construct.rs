@@ -626,7 +626,8 @@ fn collect_layout_children_with_wrap(
             // An inline-positioned child needs a hypothetical line position
             // beside floats even when there are no in-flow children.
             let needs_float_line = cfg!(feature = "floats")
-                && classification.has_float && classification.has_inline_positioned;
+                && classification.has_float
+                && classification.has_inline_positioned;
             if classification.all_out_of_flow && !needs_float_line {
                 // Contents-transparent: a display:contents child may be
                 // holding the out-of-flow elements (otherwise the contents
@@ -935,6 +936,12 @@ fn create_text_editor(doc: &mut BaseDocument, input_element_id: NodeId, is_multi
     } else {
         node.attr(local_name!("value")).unwrap_or("").to_string()
     };
+    let placeholder = node.attr(local_name!("placeholder")).unwrap_or("");
+    let placeholder = if is_multiline {
+        placeholder.replace("\r\n", "\n").replace('\r', "\n")
+    } else {
+        placeholder.replace(['\r', '\n'], "")
+    };
     let is_focussed = node.is_focussed();
     let element = &mut node.data.downcast_element_mut().unwrap();
     if !matches!(element.special_data, SpecialElementData::TextInput(_)) {
@@ -979,6 +986,17 @@ fn create_text_editor(doc: &mut BaseDocument, input_element_id: NodeId, is_multi
     styles.insert(StyleProperty::Brush(parley_style.brush));
     editor.set_alignment(alignment);
     editor.set_base_direction(base_direction);
+
+    text_input_data.placeholder = if placeholder.is_empty() {
+        None
+    } else {
+        let mut hint = editor.clone();
+        hint.set_text(&placeholder);
+        if !is_multiline {
+            hint.refresh_layout(&mut doc.font_ctx.lock().unwrap(), &mut doc.layout_ctx);
+        }
+        Some(hint)
+    };
 
     // A single-line input never wraps, so its text is laid out now. A textarea's is laid out once
     // layout knows its width.

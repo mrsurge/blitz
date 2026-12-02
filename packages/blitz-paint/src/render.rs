@@ -1134,16 +1134,25 @@ impl ElementCx<'_, '_> {
                 };
             }
 
-            // Render text
+            // Paint the hint independently of the editable value and caret.
+            let placeholder = if input_data.editor.raw_text().is_empty() {
+                input_data
+                    .placeholder
+                    .as_ref()
+                    .and_then(|hint| hint.try_layout())
+            } else {
+                None
+            };
+            let layout = placeholder.unwrap_or_else(|| input_data.editor.try_layout().unwrap());
             let mut draw_text_context = self.context.draw_text_context.borrow_mut();
             crate::text::stroke_text(
                 scene,
-                input_data.editor.try_layout().unwrap().lines(),
+                layout.lines(),
                 self.context.dom,
                 transform,
                 TextPaintOptions {
                     scale: self.scale,
-                    brush_override: None,
+                    brush_override: placeholder.map(|_| Color::from_rgba8(128, 128, 128, 255)),
                 },
                 self.node.id,
                 &mut draw_text_context,

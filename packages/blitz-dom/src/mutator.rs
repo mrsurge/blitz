@@ -380,6 +380,11 @@ impl DocumentMutator<'_> {
             element.flush_open_state();
         }
 
+        if name.local == local_name!("placeholder") && element.text_input_data().is_some() {
+            node.insert_damage(ALL_DAMAGE);
+            return;
+        }
+
         let tag = &element.name.local;
         let attr = &name.local;
 
@@ -537,6 +542,11 @@ impl DocumentMutator<'_> {
                     "",
                 );
             }
+        }
+
+        if name.local == local_name!("placeholder") && element.text_input_data().is_some() {
+            node.insert_damage(ALL_DAMAGE);
+            return;
         }
 
         let tag = &element.name.local;

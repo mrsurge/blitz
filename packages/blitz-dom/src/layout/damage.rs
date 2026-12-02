@@ -517,6 +517,12 @@ impl BaseDocument {
                 }
             } else if let Some(input) = element.text_input_data_mut() {
                 input.editor.set_scale(scale);
+                if let Some(hint) = &mut input.placeholder {
+                    hint.set_scale(scale);
+                    if !input.is_multiline {
+                        hint.refresh_layout(&mut font_ctx.lock().unwrap(), layout_ctx);
+                    }
+                }
                 // A textarea's text is laid out again once layout knows its width.
                 if !input.is_multiline {
                     let mut font_ctx = font_ctx.lock().unwrap();

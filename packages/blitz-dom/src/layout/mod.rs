@@ -366,6 +366,13 @@ impl LayoutPassState<'_> {
                                 &mut doc.font_ctx.lock().unwrap(),
                                 &mut doc.layout_ctx,
                             );
+                            if let Some(hint) = &mut input.placeholder {
+                                hint.set_width(Some(content_width * scale));
+                                hint.refresh_layout(
+                                    &mut doc.font_ctx.lock().unwrap(),
+                                    &mut doc.layout_ctx,
+                                );
+                            }
                         }
                     }
                     return output;

@@ -892,7 +892,24 @@ impl RoundTree for LayoutPassState<'_> {
     }
 
     fn set_final_layout(&mut self, node_id: NodeId, layout: &Layout) {
-        *self.node_from_id_mut(node_id).final_layout_mut() = *layout;
+        let node = self.node_from_id_mut(node_id);
+        let previous = node.final_layout();
+        let geometry_changed = previous.size != layout.size || previous.location != layout.location;
+        *node.final_layout_mut() = *layout;
+        // Percentage sizing and sibling reflow can move or resize an otherwise
+        // clean box. Refresh its cached overflow and the boxes that aggregate it.
+        if geometry_changed {
+            let damage = style::selector_parser::RestyleDamage::RECALCULATE_OVERFLOW;
+            let mut current = Some(dom_node_id(node_id));
+            while let Some(id) = current {
+                let node = &mut self.nodes[id];
+                if node.damage().is_some_and(|flags| flags.contains(damage)) {
+                    break;
+                }
+                node.insert_damage(damage);
+                current = node.containing_block();
+            }
+        }
         self.clamp_node_scroll_offset(dom_node_id(node_id));
     }
 

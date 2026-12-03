@@ -11,6 +11,7 @@ use std::collections::HashMap;
 use std::sync::Arc;
 
 use super::kurbo_css::CssBox;
+use crate::CustomWidgetSceneMap;
 use crate::blend::convert_blend_mode;
 use crate::color::{Color, ToColorColor};
 use crate::debug_overlay::render_debug_overlay;
@@ -19,7 +20,6 @@ use crate::kurbo_css::NonUniformRoundedRectRadii;
 use crate::layers::LayerManager;
 use crate::sizing::compute_object_fit;
 use crate::text::{DrawTextContext, TextPaintOptions};
-use crate::{CustomWidgetSceneMap, SELECTION_COLOR};
 use anyrender::{AntiAliasing, PaintScene, Scene};
 use blitz_dom::node::{
     ListItemLayout, ListItemLayoutPosition, Marker, NodeData, RasterImageData, TextInputData,
@@ -1104,19 +1104,49 @@ impl ElementCx<'_, '_> {
             let transform = self.transform
                 * Affine::translate((pos.x * self.scale - scroll_x, pos.y * self.scale - scroll_y));
 
+            let mut selection = kurbo::BezPath::new();
+            let mut selected_text = Color::WHITE;
             if self.node.is_focussed() {
-                // Render selection/caret
-                for (rect, _line_idx) in input_data.editor.selection_geometry().iter() {
+                for (rect, _) in input_data.editor.selection_geometry() {
+                    selection.extend(convert_rect(&rect).path_elements(0.1));
+                }
+                if !selection.is_empty() {
+                    let pseudo = self
+                        .node
+                        .try_stylo_element_data()
+                        .and_then(|data| data.get())
+                        .and_then(|data| {
+                            data.styles
+                                .pseudos
+                                .get(&style::selector_parser::PseudoElement::Selection)
+                                .cloned()
+                        });
+                    let background = if let Some(style) = pseudo {
+                        let color = style.clone_color();
+                        selected_text = color.as_srgb_color();
+                        style
+                            .get_background()
+                            .background_color
+                            .resolve_to_absolute(&color)
+                            .as_srgb_color()
+                    } else if self.context.dom.window_focused {
+                        Color::from_rgb8(0, 120, 212)
+                    } else {
+                        Color::from_rgb8(90, 90, 90)
+                    };
                     scene.fill(
                         Fill::NonZero,
                         transform,
-                        SELECTION_COLOR,
+                        background,
                         None,
-                        &convert_rect(rect),
+                        &selection,
                         AntiAliasing::Enabled,
                     );
                 }
-                if let Some(cursor) = input_data.editor.cursor_geometry(1.5) {
+                if self.context.dom.window_focused
+                    && selection.is_empty()
+                    && let Some(cursor) = input_data.editor.cursor_geometry(1.5)
+                {
                     let color = self.style.get_inherited_text().color;
                     let caret_color = match &self.style.get_inherited_ui().caret_color.0 {
                         ColorOrAuto::Auto => color,
@@ -1145,18 +1175,38 @@ impl ElementCx<'_, '_> {
             };
             let layout = placeholder.unwrap_or_else(|| input_data.editor.try_layout().unwrap());
             let mut draw_text_context = self.context.draw_text_context.borrow_mut();
-            crate::text::stroke_text(
-                scene,
-                layout.lines(),
-                self.context.dom,
-                transform,
-                TextPaintOptions {
-                    scale: self.scale,
-                    brush_override: placeholder.map(|_| Color::from_rgba8(128, 128, 128, 255)),
-                },
-                self.node.id,
-                &mut draw_text_context,
-            );
+            let mut paint_text = |scene: &mut _, brush_override| {
+                crate::text::stroke_text(
+                    scene,
+                    layout.lines(),
+                    self.context.dom,
+                    transform,
+                    TextPaintOptions {
+                        scale: self.scale,
+                        brush_override,
+                    },
+                    self.node.id,
+                    &mut draw_text_context,
+                );
+            };
+            if selection.is_empty() {
+                paint_text(scene, placeholder.map(|_| Color::from_rgb8(128, 128, 128)));
+            } else {
+                // Paint each glyph once, including when the highlight colors have alpha.
+                let clip = self.frame.text_input_clip_shape().bounding_box();
+                let bounds = (transform.inverse() * self.transform)
+                    .transform_rect_bbox(clip)
+                    .union(selection.bounding_box())
+                    .inflate(1.0, 1.0);
+                let mut unselected = selection.clone();
+                unselected.extend(bounds.path_elements(0.1));
+                scene.push_clip_layer(Fill::EvenOdd, transform, &unselected);
+                paint_text(scene, None);
+                scene.pop_layer();
+                scene.push_clip_layer(Fill::NonZero, transform, &selection);
+                paint_text(scene, Some(selected_text));
+                scene.pop_layer();
+            }
         }
     }
 

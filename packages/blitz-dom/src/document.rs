@@ -249,6 +249,8 @@ pub(crate) struct ResizeObserverEntry {
 }
 
 pub struct BaseDocument {
+    /// Whether the host window currently has keyboard focus.
+    pub window_focused: bool,
     /// ID of the document
     id: usize,
 
@@ -525,6 +527,7 @@ impl BaseDocument {
         let (tx, rx) = channel();
 
         let mut doc = Self {
+            window_focused: true,
             id,
             tx,
             rx: Some(rx),

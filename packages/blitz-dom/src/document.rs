@@ -2055,6 +2055,30 @@ impl BaseDocument {
         true
     }
 
+    /// Update the focus indicator for the current input modality without moving focus.
+    pub fn set_focus_visible(&mut self, visible: bool) -> bool {
+        let Some(id) = self.focus_node_id else {
+            return false;
+        };
+        if self.nodes[id]
+            .element_data()
+            .is_some_and(|el| el.element_state.contains(ElementState::FOCUSRING))
+            == visible
+        {
+            return false;
+        }
+        self.snapshot_node_and(id, ElementState::FOCUSRING, |node| {
+            node.element_data_mut()
+                .unwrap()
+                .element_state
+                .set(ElementState::FOCUSRING, visible);
+            node.mark_ancestors_dirty();
+        });
+        self.has_changes = true;
+        self.shell_provider.request_redraw();
+        true
+    }
+
     pub fn active_node(&mut self) -> bool {
         let Some(hover_node_id) = self.get_hover_node_id() else {
             return false;

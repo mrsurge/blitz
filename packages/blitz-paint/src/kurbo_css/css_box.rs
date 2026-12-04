@@ -210,7 +210,26 @@ impl CssBox {
     }
 
     /// Construct a bezpath drawing the outline
-    pub fn outline(&self) -> BezPath {
+    pub fn outline(&self, offset: f64) -> BezPath {
+        if offset != 0.0 {
+            let dx = offset.max(-self.border_box.width() / 2.0);
+            let dy = offset.max(-self.border_box.height() / 2.0);
+            let adjust = |r: Vec2| Vec2::new((r.x + dx).max(0.0), (r.y + dy).max(0.0));
+            let radii = self.border_radii;
+            let frame = Self::new(
+                self.border_box.inflate(dx, dy),
+                self.border_width,
+                self.padding_width,
+                self.outline_width,
+                NonUniformRoundedRectRadii {
+                    top_left: adjust(radii.top_left),
+                    top_right: adjust(radii.top_right),
+                    bottom_left: adjust(radii.bottom_left),
+                    bottom_right: adjust(radii.bottom_right),
+                },
+            );
+            return frame.outline(0.0);
+        }
         let mut path = BezPath::new();
 
         // TODO: this has been known to produce quirky outputs with hugely rounded edges

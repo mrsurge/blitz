@@ -657,7 +657,9 @@ impl ElementCx<'_, '_> {
 
         let path = match style {
             BorderStyle::None | BorderStyle::Hidden => return,
-            BorderStyle::Solid => self.frame.outline(),
+            BorderStyle::Solid => self
+                .frame
+                .outline(outline.outline_offset.to_f64_px() * self.scale),
 
             // TODO: Implement other border styles
             BorderStyle::Inset
@@ -666,7 +668,9 @@ impl ElementCx<'_, '_> {
             | BorderStyle::Ridge
             | BorderStyle::Dotted
             | BorderStyle::Dashed
-            | BorderStyle::Double => self.frame.outline(),
+            | BorderStyle::Double => self
+                .frame
+                .outline(outline.outline_offset.to_f64_px() * self.scale),
         };
 
         scene.fill(

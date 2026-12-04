@@ -636,7 +636,6 @@ impl<'dom, 'a> BlitzDomPainter<'dom, 'a> {
 
         let paints_own_box = !node.is_inline_with_only_block_children();
 
-        cx.draw_outline(scene);
         if paints_own_box {
             cx.draw_outset_box_shadow(scene);
         }
@@ -677,7 +676,14 @@ impl<'dom, 'a> BlitzDomPainter<'dom, 'a> {
                     .map(|f| f.expansion_rect())
                     .unwrap_or(Rect::ZERO);
 
-                let mut effect_layer_clip = border_box;
+                let outline = cx.style.get_outline();
+                let extent = if cx.frame.outline_width > 0.0 {
+                    (cx.frame.outline_width + outline.outline_offset.to_f64_px() * cx.scale)
+                        .max(0.0)
+                } else {
+                    0.0
+                };
+                let mut effect_layer_clip = border_box.inflate(extent, extent);
                 effect_layer_clip.x0 += filter_expansion_area.x0;
                 effect_layer_clip.y0 += filter_expansion_area.y0;
                 effect_layer_clip.x1 += filter_expansion_area.x1;
@@ -747,11 +753,10 @@ impl<'dom, 'a> BlitzDomPainter<'dom, 'a> {
 
                         // Overlay scrollbars, drawn unscrolled above the
                         // clipped content.
+                        cx.transform = unscrolled_transform;
                         #[cfg(feature = "scrollbars")]
-                        {
-                            cx.transform = unscrolled_transform;
-                            cx.draw_scrollbars(scene);
-                        }
+                        cx.draw_scrollbars(scene);
+                        cx.draw_outline(scene);
                     },
                 );
 

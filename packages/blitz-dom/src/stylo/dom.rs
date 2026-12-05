@@ -466,6 +466,10 @@ impl<'a> TElement for BlitzNode<'a> {
         todo!();
     }
 
+    fn inheritance_parent(&self) -> Option<Self> {
+        TNode::traversal_parent(self)
+    }
+
     fn traversal_children(&self) -> style::dom::LayoutIterator<Self::TraversalChildrenIterator> {
         LayoutIterator(Traverser {
             // dom: self.tree(),

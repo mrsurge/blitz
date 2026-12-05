@@ -52,7 +52,7 @@ pub fn hoisted_child_position(tree: &NodeTree, sc_root_id: NodeId, child_id: Nod
 
     while let Some(id) = current {
         if id == sc_root_id {
-            break;
+            return position;
         }
         let Some(node) = tree.get(id) else {
             break;
@@ -63,6 +63,11 @@ pub fn hoisted_child_position(tree: &NodeTree, sc_root_id: NodeId, child_id: Nod
         position.y += location.y - scroll_offset.y as f32;
         current = node.containing_block();
     }
+    // A fixed box may use the viewport for positioning while painting inside
+    // a nested stacking context. Convert document coordinates into that context.
+    let origin = tree[sc_root_id].absolute_position(0.0, 0.0);
+    position.x -= origin.x;
+    position.y -= origin.y;
     position
 }
 
@@ -149,6 +154,17 @@ impl StackingContext {
             let position = child.position(tree, sc_root_id);
             let location = node.final_layout().location;
             let mut overflow = *node.scrollable_overflow();
+            if let Some(context) = &node.stacking_context {
+                if !context.children.is_empty() {
+                    let nested = context.hoisted_content_bbox(tree, node.id, scale);
+                    overflow = overflow.union(kurbo::Rect::new(
+                        nested.left as f64 * scale,
+                        nested.top as f64 * scale,
+                        nested.right as f64 * scale,
+                        nested.bottom as f64 * scale,
+                    ));
+                }
+            }
             if let Some(transform) = node.transform().as_deref() {
                 overflow = transform.transform_rect_bbox(overflow);
             }
@@ -285,10 +301,11 @@ impl BaseDocument {
             // block is not its layout parent is owned by the containing block;
             // its layout parent neither visits nor lists it.
             let owned_here = |doc: &Self, child_id: NodeId| -> bool {
-                doc.nodes[child_id]
-                    .oof_containing_block
-                    .get()
-                    .is_none_or(|cb| cb == node_id)
+                doc.nodes[child_id].z_index() != 0
+                    || doc.nodes[child_id]
+                        .oof_containing_block
+                        .get()
+                        .is_none_or(|cb| cb == node_id)
             };
             // Boxes hoisted to this node from further down the tree, keyed by
             // the index of the layout child they descend from: they are visited
@@ -303,7 +320,7 @@ impl BaseDocument {
                 .filter(|&id| {
                     self.nodes
                         .get(id)
-                        .is_some_and(|n| n.layout_parent.get() != Some(node_id))
+                        .is_some_and(|n| n.z_index() == 0 && n.layout_parent.get() != Some(node_id))
                 })
                 .map(|id| {
                     let anchor = self

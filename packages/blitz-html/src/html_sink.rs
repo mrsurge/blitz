@@ -47,6 +47,7 @@ impl HtmlParserProvider for HtmlProvider {
 
 pub struct DocumentHtmlParser<'m, 'doc> {
     document_mutator: RefCell<&'m mut DocumentMutator<'doc>>,
+    document_root: NodeId,
 
     /// Errors that occurred during parsing.
     pub errors: RefCell<Vec<Cow<'static, str>>>,
@@ -67,6 +68,7 @@ impl<'m, 'doc> DocumentHtmlParser<'m, 'doc> {
 impl<'m, 'doc> DocumentHtmlParser<'m, 'doc> {
     pub fn new(mutr: &'m mut DocumentMutator<'doc>) -> DocumentHtmlParser<'m, 'doc> {
         DocumentHtmlParser {
+            document_root: mutr.doc.root_node().id,
             document_mutator: RefCell::new(mutr),
             errors: RefCell::new(Vec::new()),
             quirks_mode: Cell::new(QuirksMode::NoQuirks),
@@ -99,24 +101,25 @@ impl<'m, 'doc> DocumentHtmlParser<'m, 'doc> {
         if is_xhtml_doc {
             Self::parse_xml_into_mutator(mutr, html);
         } else {
-            // Parse as HTML
-            let mut sink = DocumentHtmlParser::new(mutr);
-            sink.is_xml = false;
-            let opts = ParseOpts {
-                tokenizer: TokenizerOpts::default(),
-                tree_builder: TreeBuilderOpts {
-                    exact_errors: false,
-                    scripting_enabled: false, // Enables parsing of <noscript> tags
-                    iframe_srcdoc: false,
-                    drop_doctype: true,
-                    quirks_mode: QuirksMode::NoQuirks,
-                },
-            };
-            html5ever::parse_document(sink, opts)
-                .from_utf8()
-                .read_from(&mut html.as_bytes())
-                .unwrap();
+            let root = mutr.doc.root_node().id;
+            Self::parse_html_at(mutr, root, html);
         }
+    }
+
+    /// Parse an HTML document into an empty document root in this node arena.
+    /// An unattached root keeps parsing separate from the rendered document.
+    pub fn parse_html_at(mutr: &mut DocumentMutator<'_>, root: NodeId, html: &str) {
+        let mut sink = DocumentHtmlParser::new(mutr);
+        sink.document_root = root;
+        let opts = ParseOpts {
+            tree_builder: TreeBuilderOpts {
+                scripting_enabled: false,
+                drop_doctype: true,
+                ..Default::default()
+            },
+            ..Default::default()
+        };
+        html5ever::parse_document(sink, opts).one(html);
     }
 
     /// Parse the input as XML (XHTML), regardless of its content.
@@ -190,7 +193,7 @@ impl<'m, 'doc> TreeSink for DocumentHtmlParser<'m, 'doc> {
     }
 
     fn get_document(&self) -> Self::Handle {
-        self.document_mutator.borrow().doc.root_node().id
+        self.document_root
     }
 
     fn elem_name<'a>(&'a self, target: &'a Self::Handle) -> Self::ElemName<'a> {

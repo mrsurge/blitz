@@ -690,46 +690,50 @@ impl ElementCx<'_, '_> {
             bg_size.height,
         );
 
-        // FIXME: https://wpt.live/css/css-backgrounds/background-size/background-size-near-zero-gradient.html
-        if x.count as u64 * y.count as u64 > 500 {
+        let tile_rect = Rect::new(0.0, 0.0, x.rect_len, y.rect_len);
+        if tile_rect.is_zero_area() || !tile_rect.is_finite() {
             return;
         }
-
-        let tile_rect = Rect::new(0.0, 0.0, x.rect_len, y.rect_len);
-        let bounding_box = self.frame.border_box.bounding_box();
-        let current_color = self.style.clone_color();
-
-        let (gradient, gradient_transform) = to_peniko_gradient(
-            gradient,
-            tile_rect,
-            bounding_box,
-            self.scale,
-            &current_color,
-        );
+        let (gradient, gradient_transform) =
+            to_peniko_gradient(gradient, tile_rect, self.scale, &self.style.clone_color());
+        let transform = base_transform.pre_translate(Vec2::new(x.translate, y.translate));
         let brush = anyrender::Paint::Gradient(&gradient);
-
-        let transform = base_transform.then_translate(Vec2 {
-            x: x.translate,
-            y: y.translate,
-        });
-
-        for hc in 0..y.count {
-            for wc in 0..x.count {
-                let transform = transform.then_translate(Vec2 {
-                    x: wc as f64 * x.stride,
-                    y: hc as f64 * y.stride,
-                });
-
-                scene.fill(
-                    peniko::Fill::NonZero,
-                    transform,
-                    brush.clone(),
-                    gradient_transform,
-                    &tile_rect,
-                    AntiAliasing::Enabled,
-                );
-            }
+        if x.count == 1 && y.count == 1 {
+            scene.fill(
+                peniko::Fill::NonZero,
+                transform,
+                brush,
+                gradient_transform,
+                &tile_rect,
+                AntiAliasing::Enabled,
+            );
+            return;
         }
+        let mut tile = anyrender::Scene::new();
+        tile.fill(
+            peniko::Fill::NonZero,
+            kurbo::Affine::IDENTITY,
+            brush,
+            gradient_transform,
+            &tile_rect,
+            AntiAliasing::Enabled,
+        );
+        let period = Rect::new(0.0, 0.0, x.stride.max(x.rect_len), y.stride.max(y.rect_len));
+        let pattern = anyrender::Pattern::new(tile, period);
+        let area = Rect::new(
+            0.0,
+            0.0,
+            x.rect_len + x.count.saturating_sub(1) as f64 * x.stride,
+            y.rect_len + y.count.saturating_sub(1) as f64 * y.stride,
+        );
+        scene.fill(
+            peniko::Fill::NonZero,
+            transform,
+            &pattern,
+            None,
+            &area,
+            AntiAliasing::Enabled,
+        );
     }
 }
 

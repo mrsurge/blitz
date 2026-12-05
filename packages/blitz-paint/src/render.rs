@@ -1304,25 +1304,79 @@ impl ElementCx<'_, '_> {
         clip_rect: Rect,
         overflow_clip: Option<(Affine, &anyrender::NonUniformRoundedRect, Rect)>,
     ) {
-        let mut draw_child = |id, transform| {
-            if let Some((clip_transform, shape, outer_rect)) = overflow_clip {
-                if escapes_overflow_clip(&self.node.tree()[id], self.node) {
-                    self.render_node(scene, id, transform, outer_rect);
-                } else {
-                    self.layer_manager.maybe_with_layer(
-                        scene,
-                        true,
-                        BlendMode::default(),
-                        1.0,
-                        clip_transform,
-                        shape,
-                        None,
-                        None,
-                        |scene| self.render_node(scene, id, transform, clip_rect),
+        let mut draw_child = |id: NodeId, transform: Affine, hoisted: bool| {
+            // A z-indexed descendant paints here, bypassing intermediate
+            // boxes. Restore clips belonging to its containing-block chain.
+            let mut pushed = 0;
+            let mut empty = false;
+            if hoisted {
+                let mut ancestor = self.node.tree()[id].containing_block();
+                let mut content_transform = transform;
+                while let Some(cb) = ancestor {
+                    if cb == self.node.id {
+                        break;
+                    }
+                    let node = &self.node.tree()[cb];
+                    // A viewport-positioned child can bypass this context.
+                    // Boxes outside it already supplied their clips.
+                    if node.layout_parent.get().is_none() {
+                        break;
+                    }
+                    let scroll = node.scroll_offset();
+                    let border_transform =
+                        content_transform.pre_translate(Vec2::new(scroll.x, scroll.y) * self.scale);
+                    if let Some(styles) = node.primary_styles() {
+                        let axes = self.clipped_axes(node, &styles);
+                        if axes.x || axes.y {
+                            let cx =
+                                self.element_cx(node, *node.final_layout(), border_transform, None);
+                            let shape = overflow_clip_shape(&cx.frame, axes);
+                            if shape.bounding_box().is_zero_area() {
+                                empty = true;
+                                break;
+                            }
+                            pushed += usize::from(self.layer_manager.maybe_push_layer(
+                                scene,
+                                true,
+                                BlendMode::default(),
+                                1.0,
+                                border_transform,
+                                &shape,
+                                None,
+                                None,
+                            ));
+                        }
+                    }
+                    let pos = node.final_layout().location;
+                    content_transform = border_transform.pre_translate(
+                        Vec2::new(-f64::from(pos.x), -f64::from(pos.y)) * self.scale,
                     );
+                    ancestor = node.containing_block();
                 }
-            } else {
-                self.render_node(scene, id, transform, clip_rect);
+            }
+            if !empty {
+                if let Some((clip_transform, shape, outer_rect)) = overflow_clip {
+                    if escapes_overflow_clip(&self.node.tree()[id], self.node) {
+                        self.render_node(scene, id, transform, outer_rect);
+                    } else {
+                        self.layer_manager.maybe_with_layer(
+                            scene,
+                            true,
+                            BlendMode::default(),
+                            1.0,
+                            clip_transform,
+                            shape,
+                            None,
+                            None,
+                            |scene| self.render_node(scene, id, transform, clip_rect),
+                        );
+                    }
+                } else {
+                    self.render_node(scene, id, transform, clip_rect);
+                }
+            }
+            for _ in 0..pushed {
+                self.layer_manager.maybe_pop_layer(scene, true);
             }
         };
         // Negative z_index hoisted nodes
@@ -1337,6 +1391,7 @@ impl ElementCx<'_, '_> {
                 draw_child(
                     hoisted_child.node_id,
                     parent_style_transform.pre_translate(pos),
+                    true,
                 );
             }
         }
@@ -1365,7 +1420,7 @@ impl ElementCx<'_, '_> {
                 } else {
                     parent_style_transform
                 };
-                draw_child(*child_id, child_transform);
+                draw_child(*child_id, child_transform, false);
             }
         }
 
@@ -1380,6 +1435,7 @@ impl ElementCx<'_, '_> {
                 draw_child(
                     hoisted_child.node_id,
                     parent_style_transform.pre_translate(pos),
+                    true,
                 );
             }
         }

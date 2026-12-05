@@ -96,7 +96,7 @@ pub(crate) fn build_inline_layout_into(
             &text_transform,
         );
     }
-    for child_id in root_node.children.iter().copied() {
+    for child_id in root_node.composed_children().iter().copied() {
         build_inline_layout_recursive(
             &mut builder,
             &mut text_transformer,
@@ -187,7 +187,7 @@ pub(crate) fn build_inline_layout_into(
                                 &text_transform,
                             );
                         }
-                        for child_id in node.children.iter().copied() {
+                        for child_id in node.composed_children().iter().copied() {
                             // node.remove_damage(CONSTRUCT_DESCENDENT | CONSTRUCT_FC | CONSTRUCT_BOX);
                             build_inline_layout_recursive(
                                 builder,
@@ -262,7 +262,7 @@ pub(crate) fn build_inline_layout_into(
                                 );
                             }
 
-                            for child_id in node.children.iter().copied() {
+                            for child_id in node.composed_children().iter().copied() {
                                 build_inline_layout_recursive(
                                     builder,
                                     text_transformer,

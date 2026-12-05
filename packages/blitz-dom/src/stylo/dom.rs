@@ -6,6 +6,7 @@ use std::sync::atomic::Ordering;
 use crate::layout::damage::compute_layout_damage;
 use crate::node::Node;
 use crate::node::NodeData;
+use crate::node::NodeFlags;
 use markup5ever::{LocalName, LocalNameStaticSet, Namespace, NamespaceStaticSet, local_name};
 use selectors::bloom::BLOOM_HASH_MASK;
 use selectors::{
@@ -93,14 +94,14 @@ impl<'a> TShadowRoot for BlitzNode<'a> {
     }
 
     fn host(&self) -> <Self::ConcreteNode as TNode>::ConcreteElement {
-        todo!("Shadow roots not implemented")
+        BlitzNode(self.0.with(self.parent.expect("shadow root host")))
     }
 
     fn style_data<'b>(&self) -> Option<&'b style::stylist::CascadeData>
     where
         Self: 'b,
     {
-        todo!("Shadow roots not implemented")
+        self.0.author_styles.as_ref().map(|s| &*s.data)
     }
 }
 
@@ -143,7 +144,14 @@ impl<'a> TNode for BlitzNode<'a> {
     //
     // For the sake of this demo, we're just going to return the parent node ann
     fn traversal_parent(&self) -> Option<Self::ConcreteElement> {
-        self.parent_node().and_then(|node| node.as_element())
+        let parent = self.parent_node()?;
+        if parent.flags.contains(NodeFlags::IS_SHADOW_ROOT) {
+            return parent.parent_node().and_then(|host| host.as_element());
+        }
+        if parent.shadow_root.is_some() {
+            return self.assigned_slot.map(|slot| BlitzNode(self.0.with(slot)));
+        }
+        parent.as_element()
     }
 
     fn opaque(&self) -> OpaqueNode {
@@ -156,7 +164,9 @@ impl<'a> TNode for BlitzNode<'a> {
 
     fn as_element(&self) -> Option<Self::ConcreteElement> {
         match self.data {
-            NodeData::Element { .. } => Some(*self),
+            NodeData::Element { .. } if !self.flags.contains(NodeFlags::IS_SHADOW_ROOT) => {
+                Some(*self)
+            }
             _ => None,
         }
     }
@@ -169,8 +179,9 @@ impl<'a> TNode for BlitzNode<'a> {
     }
 
     fn as_shadow_root(&self) -> Option<Self::ConcreteShadowRoot> {
-        // TODO: implement shadow DOM
-        None
+        self.flags
+            .contains(NodeFlags::IS_SHADOW_ROOT)
+            .then_some(*self)
     }
 }
 
@@ -191,15 +202,16 @@ impl selectors::Element for BlitzNode<'_> {
     }
 
     fn parent_element(&self) -> Option<Self> {
-        TElement::traversal_parent(self)
+        self.parent_node().and_then(|p| p.as_element())
     }
 
     fn parent_node_is_shadow_root(&self) -> bool {
-        false
+        self.parent_node()
+            .is_some_and(|p| p.flags.contains(NodeFlags::IS_SHADOW_ROOT))
     }
 
     fn containing_shadow_host(&self) -> Option<Self> {
-        None
+        TElement::containing_shadow(self).and_then(|r| r.parent_node())
     }
 
     fn is_pseudo_element(&self) -> bool {
@@ -370,7 +382,7 @@ impl selectors::Element for BlitzNode<'_> {
     }
 
     fn is_html_slot_element(&self) -> bool {
-        false
+        self.is_slot()
     }
 
     fn has_id(
@@ -656,10 +668,17 @@ impl<'a> TElement for BlitzNode<'a> {
     }
 
     fn shadow_root(&self) -> Option<<Self::ConcreteNode as TNode>::ConcreteShadowRoot> {
-        None
+        self.shadow_root.map(|id| BlitzNode(self.0.with(id)))
     }
 
     fn containing_shadow(&self) -> Option<<Self::ConcreteNode as TNode>::ConcreteShadowRoot> {
+        let mut cur = self.parent_node();
+        while let Some(node) = cur {
+            if node.flags.contains(NodeFlags::IS_SHADOW_ROOT) {
+                return Some(node);
+            }
+            cur = node.parent_node();
+        }
         None
     }
 
@@ -786,7 +805,7 @@ impl<'a> Iterator for Traverser<'a> {
     type Item = BlitzNode<'a>;
 
     fn next(&mut self) -> Option<Self::Item> {
-        let node_id = self.parent.children.get(self.child_index)?;
+        let node_id = self.parent.composed_children().get(self.child_index)?;
         let node = self.parent.0.with(*node_id);
 
         self.child_index += 1;

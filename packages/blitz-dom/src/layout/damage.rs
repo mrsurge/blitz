@@ -82,6 +82,16 @@ impl BaseDocument {
         for child in children.iter() {
             damage_from_children |= self.propagate_damage_flags(*child);
         }
+        // Composed tree too: a shadow root has no style data of its own, so
+        // damage in a shadow tree must reach the host through the root's
+        // children.
+        if let Some(root) = self.nodes[node_id].shadow_root {
+            let shadow_children = std::mem::take(&mut self.nodes[root].children);
+            for child in shadow_children.iter() {
+                damage_from_children |= self.propagate_damage_flags(*child);
+            }
+            self.nodes[root].children = shadow_children;
+        }
         if let Some(before_id) = self.nodes[node_id].before() {
             damage_from_children |= self.propagate_damage_flags(before_id);
         }
@@ -302,12 +312,19 @@ impl BaseDocument {
         };
         let is_anonymous = node.is_anonymous();
         let has_damage = node.damage().is_some_and(|d| !d.is_empty());
-        if !has_damage && !node.has_damaged_descendants() && !is_anonymous {
+        if !has_damage
+            && !node.has_damaged_descendants()
+            && !node.has_dirty_descendants()
+            && !is_anonymous
+        {
             return;
         }
         let anonymous_blocks = std::mem::take(&mut node.anonymous_blocks);
         let children = std::mem::take(&mut node.children);
         let (before, after) = (node.before(), node.after());
+        if let Some(root) = node.shadow_root {
+            self.clear_damage_and_dirty_flags(root);
+        }
 
         for anon_id in anonymous_blocks.iter() {
             self.clear_damage_and_dirty_flags(*anon_id);

@@ -755,6 +755,32 @@ impl BaseDocument {
         })
     }
 
+    /// Enumerate active CSS effects on an element in composite order.
+    pub fn active_css_effects(&self, id: NodeId) -> Vec<(bool, String)> {
+        use style::animation::{AnimationSetKey, AnimationState};
+        use style_traits::values::ToCss;
+
+        let sets = self.animations.sets.read();
+        let key = AnimationSetKey::new_for_non_pseudo(self.nodes[id].opaque());
+        let Some(set) = sets.get(&key) else {
+            return Vec::new();
+        };
+        let active = |state: &AnimationState| {
+            !matches!(state, AnimationState::Finished | AnimationState::Canceled)
+        };
+        let transitions = set
+            .transitions
+            .iter()
+            .filter(|t| active(&t.state))
+            .map(|t| (false, t.property_animation.property_id().to_css_string()));
+        let animations = set
+            .animations
+            .iter()
+            .filter(|a| active(&a.state))
+            .map(|a| (true, a.name.to_string()));
+        transitions.chain(animations).collect()
+    }
+
     pub fn get_node(&self, node_id: NodeId) -> Option<&Node> {
         self.nodes.get(node_id)
     }

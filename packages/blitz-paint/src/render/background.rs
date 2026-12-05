@@ -478,41 +478,84 @@ impl ElementCx<'_, '_> {
         }
         .filter(|r| r.is_finite() && *r > 0.0);
 
-        let bg_size = compute_layer_size(
+        let (position, size) = compute_layer_position_and_size(
             layer,
-            frame_w,
-            frame_h,
+            frame_w as f64,
+            frame_h as f64,
             BackgroundSizeComputeMode::Intrinsic {
                 width: intrinsic_width,
                 height: intrinsic_height,
                 ratio: aspect_ratio,
             },
         );
-
-        if bg_size.width <= 0.0 || bg_size.height <= 0.0 {
+        let size = size * self.scale;
+        if !(size.width.is_finite()
+            && size.height.is_finite()
+            && size.width > 0.0
+            && size.height > 0.0)
+        {
+            return;
+        }
+        let viewport = super::svg_viewport_affine(svg, size.width as f32, size.height as f32);
+        let clip = if self.layer_is_fixed(layer) {
+            origin_rect
+        } else {
+            self.box_rect(layer.clip)
+        };
+        let BackgroundRepeat(rx, ry) = layer.repeat;
+        let x = explicit_axis_tiling(
+            *rx,
+            origin_rect.x0,
+            origin_rect.width(),
+            clip.x0,
+            clip.width(),
+            position.x * self.scale,
+            size.width,
+        );
+        let y = explicit_axis_tiling(
+            *ry,
+            origin_rect.y0,
+            origin_rect.height(),
+            clip.y0,
+            clip.height(),
+            position.y * self.scale,
+            size.height,
+        );
+        let transform = base_transform * kurbo::Affine::translate((x.translate, y.translate));
+        if x.count == 1 && y.count == 1 {
+            self.context
+                .draw_svg_image(scene, &svg.tree, transform * viewport);
             return;
         }
 
-        let viewport = super::svg_viewport_affine(
-            svg,
-            (bg_size.width * self.scale) as f32,
-            (bg_size.height * self.scale) as f32,
+        // Record the vector tile once. A space-repeat stride includes the
+        // transparent gap, while a non-repeating axis ends after one tile.
+        let mut tile = anyrender::Scene::new();
+        let tile_rect = Rect::from_origin_size(Point::ORIGIN, size);
+        tile.push_clip_layer(peniko::Fill::NonZero, kurbo::Affine::IDENTITY, &tile_rect);
+        anyrender_svg::render_svg_tree(&mut tile, &svg.tree, viewport);
+        tile.pop_layer();
+        let period = Rect::new(
+            0.0,
+            0.0,
+            x.stride.max(size.width),
+            y.stride.max(size.height),
         );
-
-        let bg_pos = compute_layer_position(
-            layer,
-            frame_w - bg_size.width as f32,
-            frame_h - bg_size.height as f32,
+        let pattern = anyrender::Pattern::new(tile, period);
+        let area = Rect::new(
+            0.0,
+            0.0,
+            size.width + x.count.saturating_sub(1) as f64 * x.stride,
+            size.height + y.count.saturating_sub(1) as f64 * y.stride,
         );
-
-        let transform = base_transform
-            * kurbo::Affine::translate((
-                origin_rect.x0 + bg_pos.x * self.scale,
-                origin_rect.y0 + bg_pos.y * self.scale,
-            ))
-            * viewport;
-
-        self.context.draw_svg_image(scene, &svg.tree, transform);
+        scene.fill(
+            peniko::Fill::NonZero,
+            transform,
+            &pattern,
+            None,
+            &area,
+            AntiAliasing::Enabled,
+        );
     }
 
     fn draw_raster_image_layer(&self, scene: &mut impl PaintScene, layer: &ImageLayerStyles) {
@@ -628,7 +671,7 @@ impl ElementCx<'_, '_> {
 
         let BackgroundRepeat(repeat_x, repeat_y) = layer.repeat;
 
-        let x = gradient_axis_tiling(
+        let x = explicit_axis_tiling(
             *repeat_x,
             origin_rect.x0,
             origin_rect.width(),
@@ -637,7 +680,7 @@ impl ElementCx<'_, '_> {
             bg_pos.x,
             bg_size.width,
         );
-        let y = gradient_axis_tiling(
+        let y = explicit_axis_tiling(
             *repeat_y,
             origin_rect.y0,
             origin_rect.height(),
@@ -940,11 +983,11 @@ fn raster_axis_tiling(
     }
 }
 
-/// Per-axis placement and tiling for a gradient layer. Unlike raster images,
-/// gradients cannot rely on brush repetition, so `Repeat`/`Round` also produce
+/// Per-axis placement and tiling for vector image layers.
+/// For these layers, `Repeat`/`Round` also produce
 /// explicit tiles. When the clip box extends beyond the origin box, tiling
 /// starts from the clip box edge so the pattern covers the whole clipped area.
-fn gradient_axis_tiling(
+fn explicit_axis_tiling(
     repeat: BackgroundRepeatKeyword,
     origin_start: f64,
     origin_len: f64,

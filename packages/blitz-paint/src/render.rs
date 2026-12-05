@@ -558,11 +558,23 @@ impl<'dom, 'a> BlitzDomPainter<'dom, 'a> {
             return;
         }
 
+        // Overflow clips follow the containing-block chain. A viewport-fixed
+        // descendant can paint in this stacking context without belonging to
+        // its scrollport.
+        let split_clip = should_clip
+            && node.stacking_context.as_ref().is_some_and(|sc| {
+                sc.children.iter().any(|entry| {
+                    node.tree()
+                        .get(entry.node_id)
+                        .is_some_and(|child| escapes_overflow_clip(child, node))
+                })
+            });
+
         // Optimise zero-area (/very small area) clips by not rendering at all
         let clip_area = content_box_size.width * content_box_size.height;
         let overflow_area =
             node.scrollable_overflow().width() * node.scrollable_overflow().height();
-        if should_clip && clip_area < 0.01 && overflow_area < 0.01 {
+        if should_clip && !split_clip && clip_area < 0.01 && overflow_area < 0.01 {
             return;
         }
 
@@ -747,9 +759,20 @@ impl<'dom, 'a> BlitzDomPainter<'dom, 'a> {
                                 cx.draw_text_input_text(scene, content_position);
                                 cx.draw_inline_layout(scene, content_position);
                                 cx.draw_marker(scene, content_position);
-                                cx.draw_children(scene, cx.transform, child_clip_rect);
+                                if !split_clip {
+                                    cx.draw_children(scene, cx.transform, child_clip_rect, None);
+                                }
                             },
                         );
+
+                        if split_clip {
+                            cx.draw_children(
+                                scene,
+                                cx.transform,
+                                child_clip_rect,
+                                Some((unscrolled_transform, clip, clip_rect)),
+                            );
+                        }
 
                         // Overlay scrollbars, drawn unscrolled above the
                         // clipped content.
@@ -1279,7 +1302,29 @@ impl ElementCx<'_, '_> {
         scene: &mut impl PaintScene,
         parent_style_transform: Affine,
         clip_rect: Rect,
+        overflow_clip: Option<(Affine, &anyrender::NonUniformRoundedRect, Rect)>,
     ) {
+        let mut draw_child = |id, transform| {
+            if let Some((clip_transform, shape, outer_rect)) = overflow_clip {
+                if escapes_overflow_clip(&self.node.tree()[id], self.node) {
+                    self.render_node(scene, id, transform, outer_rect);
+                } else {
+                    self.layer_manager.maybe_with_layer(
+                        scene,
+                        true,
+                        BlendMode::default(),
+                        1.0,
+                        clip_transform,
+                        shape,
+                        None,
+                        None,
+                        |scene| self.render_node(scene, id, transform, clip_rect),
+                    );
+                }
+            } else {
+                self.render_node(scene, id, transform, clip_rect);
+            }
+        };
         // Negative z_index hoisted nodes
 
         if let Some(hoisted) = &self.node.stacking_context {
@@ -1289,11 +1334,9 @@ impl ElementCx<'_, '_> {
                     x: position.x as f64 * self.scale,
                     y: position.y as f64 * self.scale,
                 };
-                self.render_node(
-                    scene,
+                draw_child(
                     hoisted_child.node_id,
                     parent_style_transform.pre_translate(pos),
-                    clip_rect,
                 );
             }
         }
@@ -1322,7 +1365,7 @@ impl ElementCx<'_, '_> {
                 } else {
                     parent_style_transform
                 };
-                self.render_node(scene, *child_id, child_transform, clip_rect);
+                draw_child(*child_id, child_transform);
             }
         }
 
@@ -1334,11 +1377,9 @@ impl ElementCx<'_, '_> {
                     x: position.x as f64 * self.scale,
                     y: position.y as f64 * self.scale,
                 };
-                self.render_node(
-                    scene,
+                draw_child(
                     hoisted_child.node_id,
                     parent_style_transform.pre_translate(pos),
-                    clip_rect,
                 );
             }
         }
@@ -1625,6 +1666,20 @@ fn create_css_rect(style: &ComputedValues, layout: &Layout, scale: f64) -> CssBo
     };
 
     CssBox::new(border_box, border, padding, outline_width, border_radii)
+}
+
+fn escapes_overflow_clip(child: &Node, clipper: &Node) -> bool {
+    if !child.taffy_position().is_out_of_flow() {
+        return false;
+    }
+    let mut ancestor = child.containing_block();
+    while let Some(id) = ancestor {
+        if id == clipper.id {
+            return false;
+        }
+        ancestor = child.tree()[id].containing_block();
+    }
+    true
 }
 
 /// Far enough past any viewport that an unclipped axis never clips, and small enough

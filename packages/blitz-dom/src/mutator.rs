@@ -419,6 +419,15 @@ impl DocumentMutator<'_> {
             return;
         }
 
+        // HTML images can be fetched and decoded before insertion.
+        if element.name.ns == ns!(html)
+            && (tag, attr) == tag_and_attr!("img", "src")
+            && !node.flags.is_in_document()
+        {
+            self.load_image(node_id);
+            return;
+        }
+
         // If node if not in the document, then don't apply any special behaviours
         // and simply set the attribute value
         if !node.flags.is_in_document() {

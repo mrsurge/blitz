@@ -708,6 +708,29 @@ impl BaseDocument {
         crate::net::stamped_request(url, self.abort_signal.as_ref())
     }
 
+    /// Decode state for the current src of an HTML image element.
+    pub fn image_decode_status(&self, node_id: NodeId) -> Status {
+        let Some(url) = self
+            .get_node(node_id)
+            .and_then(|node| node.attr(local_name!("src")))
+            .filter(|src| !src.is_empty())
+            .and_then(|src| self.resolve_url(src))
+        else {
+            return Status::Error;
+        };
+        if self.image_cache.contains_key(url.as_str()) {
+            Status::Ok
+        } else if self
+            .pending_images
+            .get(url.as_str())
+            .is_some_and(|nodes| nodes.contains(&(node_id, ImageType::Image)))
+        {
+            Status::Loading
+        } else {
+            Status::Error
+        }
+    }
+
     /// Fetch the image at `url` for `node_id`, unless it is already being fetched,
     /// in which case `node_id` is queued for it. Callers check `image_cache` first.
     pub(crate) fn fetch_image(&mut self, url: url::Url, node_id: NodeId, image_type: ImageType) {
@@ -727,13 +750,13 @@ impl BaseDocument {
             .insert(url.as_str().to_string(), vec![waiting]);
         self.net_provider.fetch(
             self.id(),
-            self.build_request(url),
+            self.build_request(url.clone()),
             ResourceHandler::boxed(
                 self.tx.clone(),
                 self.id(),
                 None, // Don't pass node_id, we'll handle it via pending_images
                 self.shell_provider.clone(),
-                ImageHandler::new(image_type),
+                ImageHandler::new(image_type, url.to_string()),
             ),
         );
     }
@@ -1727,6 +1750,19 @@ impl BaseDocument {
 
         // Apply to all waiting nodes
         for (node_id, image_type) in waiting_nodes {
+            if image_type == ImageType::Image
+                && self.get_node(node_id).is_some_and(|node| {
+                    node.data.is_element_with_tag_name(&local_name!("img"))
+                        && node
+                            .attr(local_name!("src"))
+                            .and_then(|src| self.resolve_url(src))
+                            .as_ref()
+                            .map(|u| u.as_str())
+                            != Some(url)
+                })
+            {
+                continue;
+            }
             let Some(node) = self.get_node_mut(node_id) else {
                 continue;
             };

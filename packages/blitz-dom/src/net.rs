@@ -598,18 +598,24 @@ impl NetHandler for ResourceHandler<DocumentSrcHandler> {
 }
 
 pub struct ImageHandler {
+    request_url: String,
     kind: ImageType,
 }
 impl ImageHandler {
-    pub fn new(kind: ImageType) -> Self {
-        Self { kind }
+    pub fn new(kind: ImageType, request_url: String) -> Self {
+        Self { kind, request_url }
     }
 }
 
 impl NetHandler for ResourceHandler<ImageHandler> {
-    fn bytes(self: Box<Self>, resolved_url: String, bytes: Bytes) {
-        let result = self.data.parse(bytes);
-        self.respond(resolved_url, result)
+    fn bytes(self: Box<Self>, _resolved_url: String, bytes: Bytes) {
+        // Waiters and the decoded image cache are keyed by the requested URL,
+        // including when the transport follows a redirect.
+        self.respond(self.data.request_url.clone(), self.data.parse(bytes));
+    }
+
+    fn error(self: Box<Self>, _url: String, error: String) {
+        self.respond(self.data.request_url.clone(), Err(error));
     }
 }
 

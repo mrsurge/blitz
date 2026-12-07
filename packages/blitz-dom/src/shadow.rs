@@ -109,15 +109,12 @@ impl BaseDocument {
         let Some(root_id) = self.nodes[host_id].shadow_root else {
             return;
         };
-        // Slots of this shadow tree in tree order, not descending into nested
-        // shadow trees (their slots belong to their own host).
+        // Follow light children even on nested hosts. Their shadow roots are
+        // separate links and therefore are not visited by this walk.
         let mut slots: Vec<NodeId> = Vec::new();
         let mut stack = vec![root_id];
         while let Some(id) = stack.pop() {
             let node = &self.nodes[id];
-            if id != root_id && node.shadow_root.is_some() {
-                continue;
-            }
             if node.is_slot() {
                 slots.push(id);
             }

@@ -418,6 +418,9 @@ pub struct BaseDocument {
     // Tracks in-flight "critical" resources (e.g. stylesheets linked from the `<head>`),
     // keyed by request id
     pub(crate) pending_critical_resources: HashSet<usize>,
+    pub(crate) link_requests: HashMap<usize, NodeId>,
+    pub(crate) current_link_requests: HashMap<NodeId, usize>,
+    link_completions: Option<Vec<(NodeId, bool)>>,
 
     // Service providers
     /// Network provider. Can be used to fetch assets.
@@ -586,6 +589,9 @@ impl BaseDocument {
             pending_images: HashMap::new(),
             pending_style_image_nodes: Vec::new(),
             pending_critical_resources: HashSet::new(),
+            link_requests: HashMap::new(),
+            current_link_requests: HashMap::new(),
+            link_completions: None,
             controls_to_form: HashMap::new(),
             net_provider,
             navigation_provider,
@@ -1620,8 +1626,29 @@ impl BaseDocument {
         !self.pending_critical_resources.is_empty()
     }
 
+    /// Collect linked stylesheet load/error notifications for a scripting host.
+    pub fn observe_link_completions(&mut self) {
+        self.link_completions.get_or_insert_with(Vec::new);
+    }
+
+    pub fn take_link_completions(&mut self) -> Vec<(NodeId, bool)> {
+        self.link_completions
+            .as_mut()
+            .map(std::mem::take)
+            .unwrap_or_default()
+    }
+
     pub fn load_resource(&mut self, res: ResourceLoadResponse) {
         self.pending_critical_resources.remove(&res.request_id);
+        if let Some(node) = self.link_requests.remove(&res.request_id) {
+            if self.current_link_requests.get(&node) != Some(&res.request_id) {
+                return;
+            }
+            self.current_link_requests.remove(&node);
+            if let Some(events) = &mut self.link_completions {
+                events.push((node, res.result.is_ok()));
+            }
+        }
 
         let resource = match res.result {
             Ok(resource) => resource,

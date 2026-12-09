@@ -573,7 +573,9 @@ impl DocumentMutator<'_> {
             element.set_checkbox_input_checked(false);
         } else if (tag, attr) == tag_and_attr!("canvas", "src") {
             self.recompute_is_animating = true;
-        } else if (tag, attr) == tag_and_attr!("link", "href") {
+        } else if (tag, attr) == tag_and_attr!("link", "href")
+            || (tag, attr) == tag_and_attr!("link", "rel")
+        {
             self.unload_stylesheet(node_id);
         } else if (tag, attr) == tag_and_attr!("iframe", "srcdoc") && node_is_in_document {
             // Fall back to loading from the `src` attribute (if any)
@@ -1384,6 +1386,7 @@ impl<'doc> DocumentMutator<'doc> {
     }
 
     fn load_linked_stylesheet(&mut self, target_id: NodeId) {
+        self.unload_stylesheet(target_id);
         let node = &self.doc.nodes[target_id];
 
         let mut is_in_head = false;
@@ -1425,6 +1428,12 @@ impl<'doc> DocumentMutator<'doc> {
             },
         );
 
+        self.doc
+            .link_requests
+            .insert(handler.request_id(), target_id);
+        self.doc
+            .current_link_requests
+            .insert(target_id, handler.request_id());
         if is_in_head && !self.doc.net_provider.is_noop() {
             self.doc
                 .pending_critical_resources
@@ -1439,6 +1448,7 @@ impl<'doc> DocumentMutator<'doc> {
     }
 
     fn unload_stylesheet(&mut self, node_id: NodeId) {
+        self.doc.current_link_requests.remove(&node_id);
         let node = &mut self.doc.nodes[node_id];
         let Some(element) = node.element_data_mut() else {
             unreachable!();

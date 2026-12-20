@@ -1943,6 +1943,17 @@ impl BaseDocument {
         }
     }
 
+    /// Whether changing an inline style can affect a relative selector through
+    /// an explicit [style] attribute test. Shadow scopes may have separate maps.
+    pub fn relative_selectors_may_depend_on_style_attribute(&self) -> bool {
+        let name = GenericAtomIdent(local_name!("style"));
+        self.stylist.iter_origins().any(|(data, _)| {
+            data.relative_selector_invalidation_map()
+                .other_attribute_affecting_selectors
+                .contains_key(&name)
+        })
+    }
+
     /// Returns whether any style rule depends on any of the given [`ElementState`] bits.
     /// If not, changing those bits cannot affect styling and snapshotting can be skipped.
     pub fn style_depends_on_state(&self, state: ElementState) -> bool {

@@ -1943,14 +1943,39 @@ impl BaseDocument {
         }
     }
 
-    /// Whether changing an inline style can affect a relative selector through
-    /// an explicit [style] attribute test. Shadow scopes may have separate maps.
-    pub fn relative_selectors_may_depend_on_style_attribute(&self) -> bool {
-        let name = GenericAtomIdent(local_name!("style"));
+    /// Check document-scope relative selectors before requesting ancestor restyles.
+    /// Unknown attributes may also affect pseudo-classes, so keep them conservative.
+    pub fn relative_selectors_may_depend_on_attribute(
+        &self,
+        attr: &LocalName,
+        old: Option<&str>,
+        new: Option<&str>,
+    ) -> bool {
+        let name = GenericAtomIdent(attr.clone());
+        let class = *attr == local_name!("class");
+        if !class
+            && !matches!(&**attr, "style" | "width" | "height" | "wrap" | "inputmode")
+            && !attr.starts_with("data-")
+            && !attr.starts_with("aria-")
+        {
+            return true;
+        }
         self.stylist.iter_origins().any(|(data, _)| {
-            data.relative_selector_invalidation_map()
-                .other_attribute_affecting_selectors
-                .contains_key(&name)
+            let map = data.relative_selector_invalidation_map();
+            // Raw [class] tests can depend on whitespace or attribute presence.
+            if map.other_attribute_affecting_selectors.contains_key(&name) {
+                return true;
+            }
+            class
+                && [old, new]
+                    .into_iter()
+                    .flatten()
+                    .flat_map(str::split_ascii_whitespace)
+                    .any(|token| {
+                        map.class_to_selector
+                            .get(&Atom::from(token), self.stylist.quirks_mode())
+                            .is_some()
+                    })
         })
     }
 

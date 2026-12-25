@@ -116,6 +116,8 @@ impl<'a> PhysicalTracks<'a> {
 /// that we don't have to pass them down as parameters
 pub struct BlitzDomPainter<'dom, 'a> {
     /// Input parameters (read only) for generating the Scene
+    pub(crate) retain_scroll_range: bool,
+    pub(crate) viewport_recorder: Option<crate::ViewportRecorder>,
     pub(crate) scroll_target: Option<(NodeId, f64, f64)>,
     pub(crate) dom: &'dom BaseDocument,
     pub(crate) scale: f64,
@@ -179,6 +181,8 @@ impl<'dom, 'a> BlitzDomPainter<'dom, 'a> {
         });
 
         Self {
+            retain_scroll_range: false,
+            viewport_recorder: None,
             scroll_target: None,
             dom,
             scale,
@@ -781,6 +785,80 @@ impl<'dom, 'a> BlitzDomPainter<'dom, 'a> {
                                             ));
                                         cx.draw_children(scene, layer_transform, overscan, None);
                                         crate::scroll_boundary(scene);
+                                    } else if let Some(record) = self.viewport_recorder
+                                        && should_clip
+                                        && !is_text_input
+                                        && !node.flags.is_inline_root()
+                                        && screen_transform.as_coeffs()[..4] == [1., 0., 0., 1.]
+                                        && {
+                                            use style::values::computed::Overflow;
+                                            let overflows = |mode, extent: f32| {
+                                                matches!(mode, Overflow::Scroll)
+                                                    || (matches!(mode, Overflow::Auto)
+                                                        && extent > 0.5)
+                                            };
+                                            overflows(
+                                                styles.clone_overflow_y(),
+                                                node.scroll_height() - node.client_height(),
+                                            ) || overflows(
+                                                styles.clone_overflow_x(),
+                                                node.scroll_width() - node.client_width(),
+                                            )
+                                        }
+                                    {
+                                        let bounds = unscrolled_transform
+                                            .transform_rect_bbox(clip.bounding_box())
+                                            .intersect(child_clip_rect);
+                                        let y = node.scroll_offset().y * self.scale;
+                                        // Anchor content to 256-device-pixel bands. A wheel
+                                        // retarget inside the same band changes only a sampling
+                                        // offset. Record additional coverage for longer seeks.
+                                        let (origin, travel) = if self.retain_scroll_range
+                                            && bounds.width() >= 64.
+                                            && bounds.height() >= 48.
+                                        {
+                                            let (lo, hi) = self
+                                                .dom
+                                                .compositor_scroll()
+                                                .filter(|(id, _)| *id == node_id)
+                                                .map_or((y, y), |(_, a)| {
+                                                    (
+                                                        y.min(
+                                                            a.origin_y().min(a.destination_y())
+                                                                * self.scale,
+                                                        ),
+                                                        y.max(
+                                                            a.origin_y().max(a.destination_y())
+                                                                * self.scale,
+                                                        ),
+                                                    )
+                                                });
+                                            let start = (lo / 256.).floor() * 256. - 128.;
+                                            (
+                                                start,
+                                                ((hi / 256.).floor() + 1.) * 256. + 128. - start,
+                                            )
+                                        } else {
+                                            (y, 0.)
+                                        };
+                                        let mut contents = anyrender::Scene::new();
+                                        let transform = if travel > 0. {
+                                            unscrolled_transform.then_translate(Vec2::new(
+                                                -node.scroll_offset().x * self.scale,
+                                                -origin,
+                                            ))
+                                        } else {
+                                            cx.transform
+                                        };
+                                        cx.draw_children(
+                                            &mut contents,
+                                            transform,
+                                            child_clip_rect
+                                                .union(child_clip_rect + Vec2::new(0., travel)),
+                                            None,
+                                        );
+                                        record(node_id, bounds, y, origin, travel, &mut contents);
+                                        scene.append_scene(contents, Affine::IDENTITY);
                                     } else {
                                         cx.draw_children(
                                             scene,

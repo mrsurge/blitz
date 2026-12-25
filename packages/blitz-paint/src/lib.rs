@@ -51,6 +51,28 @@ pub fn paint_scene(
     x_offset: u32,
     y_offset: u32,
 ) {
+    paint_with_viewports(
+        scene, doc, scale, width, height, x_offset, y_offset, None, false,
+    )
+}
+
+/// The offset, recording origin and extra coverage are in device pixels.
+/// Called in paint order after recording the descendants of a rectangular
+/// scrollport. The callback may replace them with a retained scene reference.
+/// Decorations and the surrounding overflow clip stay with the parent.
+pub type ViewportRecorder = fn(NodeId, kurbo::Rect, f64, f64, f64, &mut Scene);
+
+pub fn paint_with_viewports(
+    scene: &mut impl PaintScene,
+    doc: &mut BaseDocument,
+    scale: f64,
+    width: u32,
+    height: u32,
+    x_offset: u32,
+    y_offset: u32,
+    recorder: Option<ViewportRecorder>,
+    retain_scroll_range: bool,
+) {
     // Run `.paint()` on every custom widget in the document (and all subdocuments) ahead of time.
     // This helps us avoid borrow-checker issues as we recurse down the tree (`.paint()` require `&mut self`).
     //
@@ -60,7 +82,7 @@ pub fn paint_scene(
     #[cfg(feature = "custom-widget")]
     build_custom_widget_scenes(&mut custom_widget_scenes, doc, scene, scale);
 
-    let generator = BlitzDomPainter::new(
+    let mut generator = BlitzDomPainter::new(
         doc,
         scale,
         width,
@@ -69,6 +91,8 @@ pub fn paint_scene(
         y_offset as f64,
         &custom_widget_scenes,
     );
+    generator.viewport_recorder = recorder;
+    generator.retain_scroll_range = retain_scroll_range;
     generator.paint_scene(scene);
 
     // println!(

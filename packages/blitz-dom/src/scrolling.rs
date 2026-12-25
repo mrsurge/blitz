@@ -720,8 +720,8 @@ impl BaseDocument {
                 } else if let Some(rect) = self.get_client_bounding_rect(id) {
                     let layout = container.final_layout();
                     (
-                        rect.x + current.x + layout.border.left as f64,
-                        rect.y + current.y + layout.border.top as f64,
+                        rect.x + layout.border.left as f64,
+                        rect.y + layout.border.top as f64,
                         rect.width
                             - (layout.border.left
                                 + layout.border.right

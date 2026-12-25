@@ -2932,13 +2932,13 @@ impl BaseDocument {
             return rects.reduce(BoundingRect::union);
         }
 
-        self.get_node(node_id)?;
+        let scroll = *self.get_node(node_id)?.scroll_offset();
         let (pos, layout) = self.physical_unrounded_geometry(node_id);
         let size = layout.size;
 
         Some(BoundingRect {
-            x: snap_to_layout_unit(pos.x as f64 - self.viewport_scroll().x),
-            y: snap_to_layout_unit(pos.y as f64 - self.viewport_scroll().y),
+            x: snap_to_layout_unit(pos.x as f64 + scroll.x - self.viewport_scroll().x),
+            y: snap_to_layout_unit(pos.y as f64 + scroll.y - self.viewport_scroll().y),
             width: snap_to_layout_unit(size.width as f64),
             height: snap_to_layout_unit(size.height as f64),
         })

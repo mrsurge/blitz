@@ -10,6 +10,7 @@ use style::animation::AnimationState;
 use style::global_style_data::STYLE_THREAD_POOL;
 use style::invalidation::element::restyle_hints::RestyleHint;
 use style::properties::ComputedValues;
+use style::properties::longhands::animation_fill_mode::computed_value::single_value::T as FillMode;
 use style::selector_parser::RestyleDamage;
 use style::{
     Atom,
@@ -82,7 +83,15 @@ impl crate::document::BaseDocument {
                 animation.iterate_if_necessary(now);
 
                 if animation.state == AnimationState::Running && animation.has_ended(now) {
-                    animation.state = AnimationState::Finished;
+                    // Stylo removes finished animations before recascading pseudo
+                    // styles. Keep the terminal sample without scheduling ticks.
+                    animation.state = if key.pseudo_element.is_some()
+                        && matches!(animation.fill_mode, FillMode::Forwards | FillMode::Both)
+                    {
+                        AnimationState::Paused(animation.current_iteration_end_progress())
+                    } else {
+                        AnimationState::Finished
+                    };
                 }
             }
 

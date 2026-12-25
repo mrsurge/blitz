@@ -275,6 +275,7 @@ pub struct BaseDocument {
     /// every node is treated as damaged on every `resolve`, so the same damage
     /// pipeline reconstructs and relays out the whole tree.
     pub(crate) incremental_layout: bool,
+    pub(crate) paint_revision: u64,
     /// How deeply this document is nested within other documents
     /// (0 for a root document). Used to limit `<iframe>` nesting depth.
     pub(crate) subdocument_depth: usize,
@@ -553,6 +554,7 @@ impl BaseDocument {
             pending_device_changes: DeviceChanges::empty(),
             flags: DocumentFlags::empty(),
             style_threading: config.style_threading,
+            paint_revision: 0,
             incremental_layout: config.incremental.unwrap_or(true),
             subdocument_depth: config.subdocument_depth,
             devtool_settings: DevtoolSettings::default(),
@@ -1626,6 +1628,7 @@ impl BaseDocument {
         let rx = self.rx.take().unwrap();
 
         while let Ok(msg) = rx.try_recv() {
+            self.paint_revision = self.paint_revision.wrapping_add(1);
             self.handle_message(msg);
         }
 
@@ -2684,6 +2687,22 @@ impl BaseDocument {
         self.get_node_mut(node_id)
             .and_then(|node| node.element_data_mut())
             .and_then(|el| el.sub_doc_data_mut())
+    }
+
+    /// Damage survives resolve through this revision. Embedders must also
+    /// invalidate on their own input, mutable document access and resize.
+    /// Independent producers cannot be inferred from style damage alone.
+    pub fn scroll_paint_revision(&self) -> Option<u64> {
+        #[cfg(feature = "custom-widget")]
+        if !self.custom_widget_nodes.is_empty() {
+            return None;
+        }
+        (!self.has_active_animations && !self.has_canvas
+            && self.sub_document_nodes.is_empty() && !self.scrollbars_animating()
+            && !self.has_pending_critical_resources()
+            && !self.root_node().has_dirty_descendants()
+            && !self.root_node().has_damaged_descendants())
+            .then_some(self.paint_revision)
     }
 
     pub fn is_animating(&self) -> bool {

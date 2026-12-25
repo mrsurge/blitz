@@ -81,6 +81,7 @@ impl BaseDocument {
         self.flush_pending_device_changes();
 
         // we need to resolve stylist first since it will need to drive our layout bits
+        let was_animating = self.has_active_animations;
         self.resolve_stylist(current_time_for_animations);
         timer.record_time("style");
 
@@ -132,6 +133,16 @@ impl BaseDocument {
         // Clear all damage and dirty flags, walking only subtrees which are
         // marked as (potentially) containing damage.
         let doc_node_id = self.root_node().id;
+        // Read the propagated flags before the incremental walk consumes
+        // them. Include the terminal CSS sample even if it ends this tick.
+        if self.root_node().has_damaged_descendants()
+            || self.root_node().has_dirty_descendants()
+            || self.root_element().has_damaged_descendants()
+            || self.root_element().has_dirty_descendants()
+            || was_animating || self.has_active_animations
+        {
+            self.paint_revision = self.paint_revision.wrapping_add(1);
+        }
         self.clear_damage_and_dirty_flags(doc_node_id);
         timer.record_time("c_damage");
 

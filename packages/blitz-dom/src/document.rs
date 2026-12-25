@@ -363,6 +363,7 @@ pub struct BaseDocument {
     // TODO: collapse animating state into a bitflags
     /// Whether there are active CSS animations/transitions (so we should re-render every frame)
     pub(crate) has_active_animations: bool,
+    pub(crate) animation_ends: Option<Vec<(NodeId, String, f64, &'static str)>>,
     /// Whether there is a `<canvas>` element in the DOM (so we should re-render every frame)
     pub(crate) has_canvas: bool,
     /// Whether there are subdocuments that are animating (so we should re-render every frame)
@@ -573,6 +574,7 @@ impl BaseDocument {
             active_node_id: None,
             mousedown_node_id: None,
             has_active_animations: false,
+            animation_ends: None,
             subdoc_is_animating: false,
             has_canvas: false,
             sub_document_nodes: HashSet::new(),
@@ -782,6 +784,16 @@ impl BaseDocument {
             }
             data.attr(local_name!("href")).map(|s| s.to_string())
         })
+    }
+
+    /// Enable completion events for hosts that dispatch CSS animation events.
+    pub fn observe_animation_ends(&mut self) {
+        self.animation_ends.get_or_insert_with(Vec::new);
+    }
+
+    /// Drain completed animations after traversal, before painting.
+    pub fn take_animation_ends(&mut self) -> Vec<(NodeId, String, f64, &'static str)> {
+        self.animation_ends.as_mut().map(std::mem::take).unwrap_or_default()
     }
 
     /// Enumerate active CSS effects on an element in composite order.

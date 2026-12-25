@@ -83,6 +83,17 @@ impl crate::document::BaseDocument {
                 animation.iterate_if_necessary(now);
 
                 if animation.state == AnimationState::Running && animation.has_ended(now) {
+                    if let Some(events) = &mut self.animation_ends
+                        && let style::animation::KeyframesIterationState::Finite(_, count) = animation.iteration_state
+                    {
+                        use style::selector_parser::PseudoElement;
+                        let pseudo = match key.pseudo_element {
+                            Some(PseudoElement::Before) => "::before",
+                            Some(PseudoElement::After) => "::after",
+                            _ => "",
+                        };
+                        events.push((node_id, animation.name.to_string(), count * animation.duration, pseudo));
+                    }
                     // Stylo removes finished animations before recascading pseudo
                     // styles. Keep the terminal sample without scheduling ticks.
                     animation.state = if key.pseudo_element.is_some()

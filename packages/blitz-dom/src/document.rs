@@ -362,6 +362,7 @@ pub struct BaseDocument {
 
     // TODO: collapse animating state into a bitflags
     /// Whether there are active CSS animations/transitions (so we should re-render every frame)
+    pub(crate) last_animation_sample: Option<f64>,
     pub(crate) has_active_animations: bool,
     pub(crate) animation_ends: Option<Vec<(NodeId, String, f64, &'static str)>>,
     /// Whether there is a `<canvas>` element in the DOM (so we should re-render every frame)
@@ -573,6 +574,7 @@ impl BaseDocument {
             focus_node_id: None,
             active_node_id: None,
             mousedown_node_id: None,
+            last_animation_sample: None,
             has_active_animations: false,
             animation_ends: None,
             subdoc_is_animating: false,

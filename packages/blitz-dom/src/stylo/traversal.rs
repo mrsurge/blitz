@@ -53,6 +53,9 @@ impl crate::document::BaseDocument {
             .flush(&guards)
             .process_style(root, Some(&self.snapshots));
 
+        // Synchronous geometry reads can resolve styles many times in a
+        // frame. Ordinary mutation hints still run on every traversal.
+        let new_sample = self.last_animation_sample.replace(now) != Some(now);
         // Mark actively animating nodes as dirty
         let mut sets = self.animations.sets.write();
         for (key, set) in sets.iter_mut() {
@@ -74,6 +77,9 @@ impl crate::document::BaseDocument {
                 continue;
             }
 
+            if !new_sample {
+                continue;
+            }
             self.nodes[node_id].set_restyle_hint(RestyleHint::RESTYLE_SELF);
 
             for animation in set.animations.iter_mut() {

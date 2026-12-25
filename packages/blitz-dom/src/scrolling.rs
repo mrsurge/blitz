@@ -153,16 +153,10 @@ pub(crate) enum ScrollAnimationState {
     ScrollTo(ScrollToState),
 }
 
-/// Cubic ease-in-out easing function, mapping a normalised time `t` in `[0, 1]`
-/// to an eased progress value in `[0, 1]`. Used to give smooth scrolls a natural
-/// acceleration/deceleration curve.
-fn ease_in_out_cubic(t: f64) -> f64 {
-    if t < 0.5 {
-        4.0 * t * t * t
-    } else {
-        let f = 2.0 * t - 2.0;
-        1.0 + (f * f * f) / 2.0
-    }
+/// Smoothstep starts and ends at rest. Its peak velocity is 1.5 times
+/// the average, limiting the size of mid-scroll jumps on slower frames.
+fn smooth_scroll_progress(t: f64) -> f64 {
+    t * t * (3.0 - 2.0 * t)
 }
 
 impl BaseDocument {
@@ -224,7 +218,7 @@ impl BaseDocument {
             if current == end || state.start == end {
                 self.scroll_animation = ScrollAnimationState::None;
             } else if end != state.end {
-                let eased = ease_in_out_cubic(state.progress());
+                let eased = smooth_scroll_progress(state.progress());
                 if eased >= 1.0 {
                     self.scroll_animation = ScrollAnimationState::None;
                 } else if let ScrollAnimationState::ScrollTo(state) = &mut self.scroll_animation {
@@ -530,9 +524,6 @@ impl BaseDocument {
         })
     }
 
-    /// Duration (in milliseconds) of an animated scroll.
-    const SMOOTH_SCROLL_DURATION_MS: f64 = 300.0;
-
     /// Returns the current, minimum and maximum scroll offsets for the given
     /// scroll target. `include_hidden` controls whether
     /// `overflow: hidden` axes count as scrollable (they do for programmatic scrolls,
@@ -588,12 +579,16 @@ impl BaseDocument {
             .unwrap()
             .as_millis() as u64 as f64;
 
+        // Allow longer trips more time without making a document-wide
+        // jump take seconds. Distances are in CSS pixels, duration in ms.
+        let distance = (end.x - start.x).hypot(end.y - start.y);
+        let duration = (180.0 + distance * 0.2).min(550.0);
         self.scroll_animation = ScrollAnimationState::ScrollTo(ScrollToState {
             target,
             start,
             end,
             start_time,
-            duration: Self::SMOOTH_SCROLL_DURATION_MS,
+            duration,
         });
 
         // Ensure the frame loop runs so the animation is driven to completion.
@@ -875,7 +870,7 @@ impl BaseDocument {
                 let scroll_to = scroll_to.clone();
                 // Normalised progress through the animation, clamped to [0, 1].
                 let progress = scroll_to.progress();
-                let eased = ease_in_out_cubic(progress);
+                let eased = smooth_scroll_progress(progress);
 
                 // Interpolate the target offset and move to it.
                 let target = Point {

@@ -889,6 +889,11 @@ impl BaseDocument {
         !self.pending_events.is_empty()
     }
 
+    /// A final layout pass may queue scroll events after animation ticks stop.
+    pub fn has_pending_scroll(&self) -> bool {
+        self.pending_events.has_scroll()
+    }
+
     /// Observe `node_id` for layout size changes. Observations are reference-counted per node:
     /// each call to `observe_resize` should be paired with a matching [`unobserve_resize`](Self::unobserve_resize).
     /// A node stays observed while detached from the document, and is automatically unobserved

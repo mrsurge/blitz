@@ -129,6 +129,8 @@ pub struct ScrollToState {
     pub(crate) start_time: f64,
     /// Total duration of the animation in milliseconds.
     pub(crate) duration: f64,
+    // Initial slope of the normalized Hermite curve for a wheel burst.
+    wheel_slope: Option<f64>,
 }
 
 impl ScrollToState {
@@ -141,7 +143,17 @@ impl ScrollToState {
     }
 
     pub fn sample_y(&self) -> f64 {
-        self.start.y + (self.end.y - self.start.y) * smooth_scroll_progress(self.progress())
+        self.start.y + (self.end.y - self.start.y) * self.eased(self.progress())
+    }
+
+    fn eased(&self, t: f64) -> f64 {
+        smooth_scroll_progress(t) + self.wheel_slope.unwrap_or(0.0) * t * (1.0 - t).powi(2)
+    }
+
+    fn wheel_velocity(&self) -> f64 {
+        let t = self.progress();
+        let slope = self.wheel_slope.unwrap_or(0.0);
+        (6.0 * t + slope * (1.0 - 3.0 * t)) * (1.0 - t) / self.duration
     }
 
     pub fn finished(&self) -> bool {
@@ -234,7 +246,7 @@ impl BaseDocument {
             if current == end || state.start == end {
                 self.scroll_animation = ScrollAnimationState::None;
             } else if end != state.end {
-                let eased = smooth_scroll_progress(state.progress());
+                let eased = state.eased(state.progress());
                 if eased >= 1.0 {
                     self.scroll_animation = ScrollAnimationState::None;
                 } else if let ScrollAnimationState::ScrollTo(state) = &mut self.scroll_animation {
@@ -274,11 +286,30 @@ impl BaseDocument {
 
         let include_hidden = request.source == ScrollSource::Programmatic;
         let (current, min, max) = self.scroll_state(target, include_hidden);
+        let wheel =
+            request.source == ScrollSource::User && request.behavior == ScrollBehavior::Smooth;
+        let mut base = current;
+        let mut velocity = 0.0;
+        if wheel
+            && let ScrollAmount::By(delta) = request.amount
+            && let ScrollAnimationState::ScrollTo(active) = &self.scroll_animation
+            && active.target == target
+            && active.wheel_slope.is_some()
+        {
+            // Accumulate unconsumed distance on the same axis. Reversals
+            // start at the visible offset and immediately discard momentum.
+            let dx = active.end.x - current.x;
+            let dy = active.end.y - current.y;
+            if dx * delta.x + dy * delta.y > 0.0 {
+                base = active.end;
+                velocity = dx.hypot(dy) * active.wheel_velocity();
+            }
+        }
         let unclamped = match request.amount {
             ScrollAmount::To(to) => to,
             ScrollAmount::By(by) => Point {
-                x: current.x + by.x,
-                y: current.y + by.y,
+                x: base.x + by.x,
+                y: base.y + by.y,
             },
         };
         let end = Point {
@@ -286,7 +317,27 @@ impl BaseDocument {
             y: unclamped.y.clamp(min.y, max.y),
         };
 
-        if self.should_scroll_smoothly(target, request.behavior) {
+        if wheel {
+            let contains = self.contains_scroll(target);
+            let chains =
+                (unclamped.x != end.x && !contains.x) || (unclamped.y != end.y && !contains.y);
+            if end != current && (!chains || target == ScrollTarget::Viewport) {
+                self.start_scroll_animation(target, end);
+                if let ScrollAnimationState::ScrollTo(active) = &mut self.scroll_animation {
+                    let distance = (end.x - current.x).hypot(end.y - current.y);
+                    active.duration = 150.0;
+                    active.wheel_slope =
+                        Some((velocity * active.duration / distance).clamp(0., 3.));
+                }
+                return true;
+            }
+            // One document has one timeline. Settle the inner boundary
+            // before passing only the residual delta up the normal chain.
+            if matches!(&self.scroll_animation, ScrollAnimationState::ScrollTo(active) if active.target == target)
+            {
+                self.scroll_animation = ScrollAnimationState::None;
+            }
+        } else if self.should_scroll_smoothly(target, request.behavior) {
             self.start_scroll_animation(target, end);
             return end != current;
         }
@@ -483,6 +534,27 @@ impl BaseDocument {
         }
     }
 
+    /// Wheel deltas use CSS offset coordinates, positive down and right.
+    pub fn scroll_wheel(&mut self, node: NodeId, x: f64, y: f64, smooth: bool) -> bool {
+        if !smooth
+            || matches!(&self.scroll_animation, ScrollAnimationState::ScrollTo(a) if a.wheel_slope.is_none())
+        {
+            self.scroll_animation = ScrollAnimationState::None;
+        }
+        self.scroll(ScrollRequest {
+            target: ScrollTarget::Node(node),
+            amount: ScrollAmount::By(Point { x, y }),
+            overflow: ScrollOverflow::Chain,
+            source: ScrollSource::User,
+            behavior: if smooth {
+                ScrollBehavior::Smooth
+            } else {
+                ScrollBehavior::Instant
+            },
+            interrupt_animation: false,
+        })
+    }
+
     pub fn scroll_node_by(&mut self, node_id: NodeId, x: f64, y: f64) {
         self.scroll_node_by_has_changed(node_id, x, y);
     }
@@ -605,6 +677,7 @@ impl BaseDocument {
             end,
             start_time,
             duration,
+            wheel_slope: None,
         });
 
         // Ensure the frame loop runs so the animation is driven to completion.
@@ -900,7 +973,7 @@ impl BaseDocument {
                 let scroll_to = scroll_to.clone();
                 // Normalised progress through the animation, clamped to [0, 1].
                 let progress = scroll_to.progress();
-                let eased = smooth_scroll_progress(progress);
+                let eased = scroll_to.eased(progress);
 
                 // Interpolate the target offset and move to it.
                 let target = Point {

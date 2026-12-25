@@ -11,6 +11,12 @@ pub(crate) struct EventQueue {
 }
 
 impl EventQueue {
+    pub(crate) fn has_scroll(&self) -> bool {
+        self.events
+            .iter()
+            .any(|event| matches!(event.data, DomEventData::Scroll(_)))
+    }
+
     /// Queue an event.
     ///
     /// A `scroll` or `resize` event replaces an event of the same kind for the same target

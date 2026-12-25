@@ -116,6 +116,7 @@ impl<'a> PhysicalTracks<'a> {
 /// that we don't have to pass them down as parameters
 pub struct BlitzDomPainter<'dom, 'a> {
     /// Input parameters (read only) for generating the Scene
+    pub(crate) scroll_target: Option<(NodeId, f64)>,
     pub(crate) dom: &'dom BaseDocument,
     pub(crate) scale: f64,
     pub(crate) width: u32,
@@ -178,6 +179,7 @@ impl<'dom, 'a> BlitzDomPainter<'dom, 'a> {
         });
 
         Self {
+            scroll_target: None,
             dom,
             scale,
             width,
@@ -760,7 +762,28 @@ impl<'dom, 'a> BlitzDomPainter<'dom, 'a> {
                                 cx.draw_inline_layout(scene, content_position);
                                 cx.draw_marker(scene, content_position);
                                 if !split_clip {
-                                    cx.draw_children(scene, cx.transform, child_clip_rect, None);
+                                    if let Some((target, travel)) = self.scroll_target
+                                        && target == node_id
+                                        && should_clip
+                                        && !is_text_input
+                                        && !node.flags.is_inline_root()
+                                        && screen_transform.as_coeffs()[..4] == [1., 0., 0., 1.]
+                                    {
+                                        // Keep the overflow clip and decorations stationary.
+                                        // Capture enough descendants for the entire bounded seek.
+                                        crate::scroll_boundary(scene);
+                                        let overscan = child_clip_rect
+                                            .union(child_clip_rect + Vec2::new(0., travel));
+                                        cx.draw_children(scene, cx.transform, overscan, None);
+                                        crate::scroll_boundary(scene);
+                                    } else {
+                                        cx.draw_children(
+                                            scene,
+                                            cx.transform,
+                                            child_clip_rect,
+                                            None,
+                                        );
+                                    }
                                 }
                             },
                         );

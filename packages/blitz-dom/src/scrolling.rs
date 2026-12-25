@@ -118,7 +118,7 @@ pub(crate) struct FlingState {
 /// State driving a smooth (animated) scroll towards a target offset. Used for
 /// fragment navigation (`#anchor` links) and programmatic smooth scrolling.
 #[derive(Debug, Clone, PartialEq)]
-pub(crate) struct ScrollToState {
+pub struct ScrollToState {
     /// What is being scrolled.
     pub(crate) target: ScrollTarget,
     /// The scroll offset at the start of the animation.
@@ -132,6 +132,18 @@ pub(crate) struct ScrollToState {
 }
 
 impl ScrollToState {
+    pub fn destination_y(&self) -> f64 {
+        self.end.y
+    }
+
+    pub fn sample_y(&self) -> f64 {
+        self.start.y + (self.end.y - self.start.y) * smooth_scroll_progress(self.progress())
+    }
+
+    pub fn finished(&self) -> bool {
+        self.progress() >= 1.0
+    }
+
     fn progress(&self) -> f64 {
         let time_ms = SystemTime::now()
             .duration_since(UNIX_EPOCH)
@@ -838,6 +850,20 @@ impl BaseDocument {
     /// target instead of jumping instantly. Returns `true` if a scroll target was found.
     pub fn scroll_to_fragment_smooth(&mut self, fragment: &str) -> bool {
         self.scroll_to_fragment_with_behavior(fragment, ScrollBehavior::Smooth)
+    }
+
+    /// Snapshot only a bounded vertical element animation. No DOM references
+    /// cross into the compositor.
+    pub fn compositor_scroll(&self) -> Option<(NodeId, ScrollToState)> {
+        let ScrollAnimationState::ScrollTo(state) = &self.scroll_animation else {
+            return None;
+        };
+        let ScrollTarget::Node(id) = state.target else {
+            return None;
+        };
+        let distance = (state.end.y - state.start.y).abs();
+        (state.start.x == state.end.x && distance <= 4096.0 && distance > 0.0)
+            .then(|| (id, state.clone()))
     }
 
     pub fn resolve_scroll_animation(&mut self) {

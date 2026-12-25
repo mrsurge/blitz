@@ -143,3 +143,82 @@ fn process_custom_widget_node(
 
     Some(widget_scene)
 }
+
+/// A complete paint generation with the scrollport clip split across the
+/// stationary prefix and suffix. Replay all three pieces in order.
+pub struct ScrollScene {
+    pub before: Scene,
+    pub content: Scene,
+    pub after: Scene,
+    pub animation: blitz_dom::ScrollToState,
+    pub offset: f64,
+    pub scale: f64,
+}
+
+struct ScrollBoundary;
+
+// AnyRender preserves owned custom brushes through append_scene. These
+// private delimiters never reach a renderer or depend on pixel coordinates.
+fn scroll_boundary(scene: &mut impl PaintScene) {
+    use anyrender::recording::RenderCommand;
+    let mut marker = Scene::new();
+    marker.fill(
+        peniko::Fill::NonZero,
+        kurbo::Affine::IDENTITY,
+        peniko::Color::TRANSPARENT,
+        None,
+        &kurbo::Rect::ZERO,
+        anyrender::AntiAliasing::Enabled,
+    );
+    if let Some(RenderCommand::Fill(fill)) = marker.commands.last_mut() {
+        fill.brush = anyrender::Paint::Custom(std::sync::Arc::new(ScrollBoundary));
+    }
+    scene.append_scene(marker, kurbo::Affine::IDENTITY);
+}
+
+#[cfg(feature = "custom-widget")]
+pub fn record_scroll_scene(doc: &mut BaseDocument) -> Option<ScrollScene> {
+    use anyrender::recording::RenderCommand;
+    let (target, animation) = doc.compositor_scroll()?;
+    let offset = doc.get_node(target)?.scroll_offset().y;
+    let scale = doc.viewport().scale_f64();
+    let (width, height) = doc.viewport().window_size;
+    let mut before = Scene::new();
+    let mut widgets = HashMap::new();
+    build_custom_widget_scenes(&mut widgets, doc, &mut before, scale);
+    let mut painter = BlitzDomPainter::new(doc, scale, width, height, 0., 0., &widgets);
+    painter.scroll_target = Some((target, (animation.destination_y() - offset) * scale));
+    painter.paint_scene(&mut before);
+    let indices: Vec<_> = before
+        .commands
+        .iter()
+        .enumerate()
+        .filter_map(|(index, cmd)| {
+            let RenderCommand::Fill(fill) = cmd else {
+                return None;
+            };
+            matches!(&fill.brush, anyrender::Paint::Custom(value) if value.is::<ScrollBoundary>())
+                .then_some(index)
+        })
+        .collect();
+    let &[start, end] = indices.as_slice() else {
+        return None;
+    };
+    if end == start + 1 {
+        return None;
+    }
+    let mut after = Scene::new();
+    after.commands = before.commands.split_off(end + 1);
+    before.commands.pop();
+    let mut content = Scene::new();
+    content.commands = before.commands.split_off(start + 1);
+    before.commands.pop();
+    Some(ScrollScene {
+        before,
+        content,
+        after,
+        animation,
+        offset,
+        scale,
+    })
+}

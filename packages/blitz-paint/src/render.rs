@@ -807,7 +807,9 @@ impl<'dom, 'a> BlitzDomPainter<'dom, 'a> {
                         cx.transform = unscrolled_transform;
                         #[cfg(feature = "scrollbars")]
                         cx.draw_scrollbars(scene);
-                        cx.draw_outline(scene);
+                        if should_clip {
+                            cx.draw_outline(scene);
+                        }
                     },
                 );
 
@@ -1325,14 +1327,14 @@ impl ElementCx<'_, '_> {
         }
     }
 
-    fn draw_children(
+    fn draw_children<S: PaintScene>(
         &self,
-        scene: &mut impl PaintScene,
+        scene: &mut S,
         parent_style_transform: Affine,
         clip_rect: Rect,
         overflow_clip: Option<(Affine, &anyrender::NonUniformRoundedRect, Rect)>,
     ) {
-        let mut draw_child = |id: NodeId, transform: Affine, hoisted: bool| {
+        let draw_child = |scene: &mut S, id: NodeId, transform: Affine, hoisted: bool| {
             // A z-indexed descendant paints here, bypassing intermediate
             // boxes. Restore clips belonging to its containing-block chain.
             let mut pushed = 0;
@@ -1417,6 +1419,7 @@ impl ElementCx<'_, '_> {
                     y: position.y as f64 * self.scale,
                 };
                 draw_child(
+                    scene,
                     hoisted_child.node_id,
                     parent_style_transform.pre_translate(pos),
                     true,
@@ -1448,8 +1451,16 @@ impl ElementCx<'_, '_> {
                 } else {
                     parent_style_transform
                 };
-                draw_child(*child_id, child_transform, false);
+                draw_child(scene, *child_id, child_transform, false);
             }
+        }
+
+        // An overflow-visible parent outlines its normal contents before
+        // overlapping positioned descendants. Clipped parents paint their
+        // outline outside the overflow clip in render_element instead.
+        let axes = self.clipped_axes(self.node, &self.style);
+        if !axes.x && !axes.y {
+            self.draw_outline(scene);
         }
 
         // Positive z_index hoisted nodes
@@ -1461,6 +1472,7 @@ impl ElementCx<'_, '_> {
                     y: position.y as f64 * self.scale,
                 };
                 draw_child(
+                    scene,
                     hoisted_child.node_id,
                     parent_style_transform.pre_translate(pos),
                     true,

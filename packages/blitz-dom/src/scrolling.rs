@@ -188,6 +188,17 @@ fn smooth_scroll_progress(t: f64) -> f64 {
 }
 
 impl BaseDocument {
+    // A scroll changes where the node samples its own retained list, but
+    // the translation is baked into any enclosing viewport's recording.
+    fn invalidate_scroll_ancestors(&mut self, node_id: NodeId) {
+        let mut parent = self.nodes[node_id].parent;
+        while let Some(id) = parent {
+            let node = &mut self.nodes[id];
+            node.subtree_paint_revision = node.subtree_paint_revision.wrapping_add(1);
+            parent = node.parent;
+        }
+    }
+
     pub(crate) fn clamp_node_scroll_offset(&mut self, node_id: NodeId) {
         let node = &self.nodes[node_id];
         if !node.is_element()
@@ -206,6 +217,7 @@ impl BaseDocument {
         };
         if clamped != current {
             *self.nodes[node_id].scroll_offset_mut() = clamped;
+            self.invalidate_scroll_ancestors(node_id);
             self.nodes.bump_geometry_generation();
         }
     }
@@ -215,6 +227,7 @@ impl BaseDocument {
             && layout.scroll_offset != Point::ZERO
         {
             layout.scroll_offset = Point::ZERO;
+            self.invalidate_scroll_ancestors(node_id);
             self.nodes.bump_geometry_generation();
         }
         if let ScrollAnimationState::ScrollTo(state) = &self.scroll_animation
@@ -516,6 +529,7 @@ impl BaseDocument {
                 let scroll_width = node.scroll_width();
                 let scroll_height = node.scroll_height();
                 let layout = *node.final_layout();
+                self.invalidate_scroll_ancestors(node_id);
                 self.nodes.bump_geometry_generation();
                 let event = BlitzScrollEvent {
                     scroll_top: offset.y,

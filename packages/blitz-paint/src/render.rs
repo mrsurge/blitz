@@ -600,7 +600,15 @@ impl<'dom, 'a> BlitzDomPainter<'dom, 'a> {
         if self.viewport_cache.is_some()
             && (custom_widget_scene.is_some()
                 || is_text_input
-                || node.is_scroll_container()
+                // Clipped labels and auto boxes that fit are stationary.
+                // An actual inner scroll invalidates its ancestors at source.
+                || (node.is_scroll_container() && {
+                    use style::values::computed::Overflow;
+                    let independent = |mode, extent: f32| matches!(mode, Overflow::Scroll)
+                        || (matches!(mode, Overflow::Auto) && extent > 0.5);
+                    independent(styles.clone_overflow_x(), node.scroll_width()-node.client_width())
+                        || independent(styles.clone_overflow_y(), node.scroll_height()-node.client_height())
+                })
                 || matches!(
                     node.taffy_position(),
                     taffy::Position::Fixed | taffy::Position::Sticky

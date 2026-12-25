@@ -52,7 +52,7 @@ pub fn paint_scene(
     y_offset: u32,
 ) {
     paint_with_viewports(
-        scene, doc, scale, width, height, x_offset, y_offset, None, false,
+        scene, doc, scale, width, height, x_offset, y_offset, None, false, None,
     )
 }
 
@@ -61,6 +61,23 @@ pub fn paint_scene(
 /// scrollport. The callback may replace them with a retained scene reference.
 /// Decorations and the surrounding overflow clip stay with the parent.
 pub type ViewportRecorder = fn(NodeId, kurbo::Rect, f64, f64, f64, &mut Scene);
+
+/// Inputs that determine the recorded descendants of a scrollport.
+/// Sampling a different vertical offset within this range is composition only.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct ViewportKey {
+    pub document: usize,
+    pub node: NodeId,
+    pub revision: u64,
+    pub resources: u64,
+    pub bounds: kurbo::Rect,
+    pub clip: kurbo::Rect,
+    pub transform: kurbo::Affine,
+    pub travel: f64,
+    pub scale: f64,
+}
+
+pub type ViewportCache = fn(ViewportKey, Option<&Scene>) -> Option<Scene>;
 
 pub fn paint_with_viewports(
     scene: &mut impl PaintScene,
@@ -72,6 +89,7 @@ pub fn paint_with_viewports(
     y_offset: u32,
     recorder: Option<ViewportRecorder>,
     retain_scroll_range: bool,
+    cache: Option<ViewportCache>,
 ) {
     // Run `.paint()` on every custom widget in the document (and all subdocuments) ahead of time.
     // This helps us avoid borrow-checker issues as we recurse down the tree (`.paint()` require `&mut self`).
@@ -91,6 +109,7 @@ pub fn paint_with_viewports(
         y_offset as f64,
         &custom_widget_scenes,
     );
+    generator.viewport_cache = cache;
     generator.viewport_recorder = recorder;
     generator.retain_scroll_range = retain_scroll_range;
     generator.paint_scene(scene);

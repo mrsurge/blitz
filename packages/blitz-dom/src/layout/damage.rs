@@ -344,6 +344,9 @@ impl BaseDocument {
         let node = &mut self.nodes[node_id];
         node.anonymous_blocks = anonymous_blocks;
         node.children = children;
+        // Reuse the existing sparse walk. Descendant damage visits every
+        // affected ancestor even when the ancestor's own style is unchanged.
+        node.subtree_paint_revision = node.subtree_paint_revision.wrapping_add(1);
         node.clear_damage_mut();
         node.unset_damaged_descendants();
         node.unset_dirty_descendants();

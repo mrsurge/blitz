@@ -98,6 +98,8 @@ pub struct Node {
 
     /// Our Id
     pub id: NodeId,
+    /// Last damage walk through this subtree, including descendant damage.
+    pub subtree_paint_revision: u64,
     /// Our parent's ID
     pub parent: Option<NodeId>,
     // What are our children?
@@ -462,6 +464,7 @@ impl Node {
             tree,
 
             id,
+            subtree_paint_revision: 0,
             parent: None,
             children: ThinVec::new(),
             shadow_root: None,

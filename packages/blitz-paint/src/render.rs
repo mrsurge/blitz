@@ -117,6 +117,8 @@ impl<'a> PhysicalTracks<'a> {
 pub struct BlitzDomPainter<'dom, 'a> {
     /// Input parameters (read only) for generating the Scene
     pub(crate) retain_scroll_range: bool,
+    pub(crate) viewport_cache: Option<crate::ViewportCache>,
+    volatile_descendants: std::cell::Cell<usize>,
     pub(crate) viewport_recorder: Option<crate::ViewportRecorder>,
     pub(crate) scroll_target: Option<(NodeId, f64, f64)>,
     pub(crate) dom: &'dom BaseDocument,
@@ -182,6 +184,8 @@ impl<'dom, 'a> BlitzDomPainter<'dom, 'a> {
 
         Self {
             retain_scroll_range: false,
+            viewport_cache: None,
+            volatile_descendants: Default::default(),
             viewport_recorder: None,
             scroll_target: None,
             dom,
@@ -591,6 +595,23 @@ impl<'dom, 'a> BlitzDomPainter<'dom, 'a> {
 
         // Apply CSS transform property (where transforms are 2d)
 
+        // Never retain a parent over a nested scroller, widget or form
+        // control. These can change independently of subtree style damage.
+        if self.viewport_cache.is_some()
+            && (custom_widget_scene.is_some()
+                || is_text_input
+                || node.is_scroll_container()
+                || matches!(
+                    node.taffy_position(),
+                    taffy::Position::Fixed | taffy::Position::Sticky
+                )
+                || node.data.is_element_with_tag_name(&local_name!("input"))
+                || node.data.is_element_with_tag_name(&local_name!("select")))
+        {
+            self.volatile_descendants
+                .set(self.volatile_descendants.get() + 1);
+        }
+
         let mut cx = self.element_cx(node, *node.final_layout(), transform, custom_widget_scene);
 
         // If this element clips its overflow it establishes a scrollport: narrow the clip
@@ -850,13 +871,45 @@ impl<'dom, 'a> BlitzDomPainter<'dom, 'a> {
                                         } else {
                                             cx.transform
                                         };
-                                        cx.draw_children(
-                                            &mut contents,
-                                            transform,
-                                            child_clip_rect
-                                                .union(child_clip_rect + Vec2::new(0., travel)),
-                                            None,
-                                        );
+                                        let cache = self.viewport_cache.and_then(|cache| {
+                                            if travel == 0. {
+                                                return None;
+                                            }
+                                            Some((
+                                                cache,
+                                                crate::ViewportKey {
+                                                    document: self.dom.id(),
+                                                    node: node_id,
+                                                    revision: node.subtree_paint_revision,
+                                                    resources: self
+                                                        .dom
+                                                        .viewport_resource_revision()?,
+                                                    bounds,
+                                                    clip: child_clip_rect,
+                                                    transform,
+                                                    travel,
+                                                    scale: self.scale,
+                                                },
+                                            ))
+                                        });
+                                        if let Some(saved) = cache.and_then(|(f, key)| f(key, None))
+                                        {
+                                            contents = saved;
+                                        } else {
+                                            let generation = self.volatile_descendants.get();
+                                            cx.draw_children(
+                                                &mut contents,
+                                                transform,
+                                                child_clip_rect
+                                                    .union(child_clip_rect + Vec2::new(0., travel)),
+                                                None,
+                                            );
+                                            if generation == self.volatile_descendants.get()
+                                                && let Some((f, key)) = cache
+                                            {
+                                                f(key, Some(&contents));
+                                            }
+                                        }
                                         record(node_id, bounds, y, origin, travel, &mut contents);
                                         scene.append_scene(contents, Affine::IDENTITY);
                                     } else {

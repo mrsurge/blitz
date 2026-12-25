@@ -694,30 +694,89 @@ impl BaseDocument {
         let Some(node) = self.nodes.get(node_id) else {
             return;
         };
-        let target =
-            node.absolute_position(node.scroll_offset().x as f32, node.scroll_offset().y as f32);
-        let target_size = node.final_layout().size;
         let Some(root_id) = self.try_root_element().map(|root| root.id) else {
             return;
         };
-        let scale = self.viewport.scale() as f64;
-        let viewport_width = self.viewport.window_size.0 as f64 / scale;
-        let viewport_height = self.viewport.window_size.1 as f64 / scale;
-        let x = Self::aligned_scroll_offset(
-            self.viewport_scroll().x,
-            viewport_width,
-            target.x as f64,
-            target_size.width as f64,
-            horizontal,
-        );
-        let y = Self::aligned_scroll_offset(
-            self.viewport_scroll().y,
-            viewport_height,
-            target.y as f64,
-            target_size.height as f64,
-            vertical,
-        );
-        self.scroll_to(root_id, x, y, behavior);
+        let Some(mut target) = self.get_client_bounding_rect(node_id) else {
+            return;
+        };
+        let mut ancestor = node.parent;
+        let mut offsets = Vec::new();
+        while let Some(id) = ancestor {
+            let Some(container) = self.nodes.get(id) else {
+                break;
+            };
+            let viewport = id == root_id;
+            let (current, min, max) = self.scroll_state(ScrollTarget::Node(id), true);
+            if min != max {
+                let (left, top, width, height) = if viewport {
+                    let scale = self.viewport.scale() as f64;
+                    (
+                        0.0,
+                        0.0,
+                        self.viewport.window_size.0 as f64 / scale,
+                        self.viewport.window_size.1 as f64 / scale,
+                    )
+                } else if let Some(rect) = self.get_client_bounding_rect(id) {
+                    let layout = container.final_layout();
+                    (
+                        rect.x + current.x + layout.border.left as f64,
+                        rect.y + current.y + layout.border.top as f64,
+                        rect.width
+                            - (layout.border.left
+                                + layout.border.right
+                                + layout.scrollbar_size.width) as f64,
+                        rect.height
+                            - (layout.border.top
+                                + layout.border.bottom
+                                + layout.scrollbar_size.height)
+                                as f64,
+                    )
+                } else {
+                    break;
+                };
+                let x = Self::aligned_scroll_offset(
+                    current.x,
+                    width,
+                    current.x + target.x - left,
+                    target.width,
+                    horizontal,
+                )
+                .clamp(min.x, max.x);
+                let y = Self::aligned_scroll_offset(
+                    current.y,
+                    height,
+                    current.y + target.y - top,
+                    target.height,
+                    vertical,
+                )
+                .clamp(min.y, max.y);
+                if x != current.x || y != current.y {
+                    offsets.push((id, x, y));
+                    target.x -= x - current.x;
+                    target.y -= y - current.y;
+                }
+            }
+            if viewport {
+                break;
+            }
+            ancestor = container.parent;
+        }
+        // The document has one smooth-scroll animation slot. Move the outer
+        // containers first, then animate the innermost one.
+        let mut offsets = offsets.into_iter().rev().peekable();
+        while let Some((id, x, y)) = offsets.next() {
+            self.scroll_to(
+                id,
+                x,
+                y,
+                if offsets.peek().is_some() {
+                    ScrollBehavior::Instant
+                } else {
+                    behavior
+                },
+            );
+        }
     }
 
     /// Resolve a URL fragment (the `#...` part of a URL) to a scroll target.

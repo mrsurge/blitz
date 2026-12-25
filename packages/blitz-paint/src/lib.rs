@@ -180,14 +180,17 @@ fn scroll_boundary(scene: &mut impl PaintScene) {
 pub fn record_scroll_scene(doc: &mut BaseDocument) -> Option<ScrollScene> {
     use anyrender::recording::RenderCommand;
     let (target, animation) = doc.compositor_scroll()?;
-    let offset = doc.get_node(target)?.scroll_offset().y;
+    let offset = animation.origin_y().min(animation.destination_y());
     let scale = doc.viewport().scale_f64();
     let (width, height) = doc.viewport().window_size;
     let mut before = Scene::new();
     let mut widgets = HashMap::new();
     build_custom_widget_scenes(&mut widgets, doc, &mut before, scale);
     let mut painter = BlitzDomPainter::new(doc, scale, width, height, 0., 0., &widgets);
-    painter.scroll_target = Some((target, (animation.destination_y() - offset) * scale));
+    // Keep layer coordinates and coverage invariant as the host samples
+    // the animation. A compositor can reuse the raster across commits.
+    let travel = (animation.destination_y() - animation.origin_y()).abs();
+    painter.scroll_target = Some((target, offset * scale, travel * scale));
     painter.paint_scene(&mut before);
     let indices: Vec<_> = before
         .commands

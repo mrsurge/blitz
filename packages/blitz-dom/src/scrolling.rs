@@ -132,6 +132,10 @@ pub struct ScrollToState {
 }
 
 impl ScrollToState {
+    pub fn origin_y(&self) -> f64 {
+        self.start.y
+    }
+
     pub fn destination_y(&self) -> f64 {
         self.end.y
     }

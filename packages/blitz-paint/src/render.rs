@@ -116,7 +116,7 @@ impl<'a> PhysicalTracks<'a> {
 /// that we don't have to pass them down as parameters
 pub struct BlitzDomPainter<'dom, 'a> {
     /// Input parameters (read only) for generating the Scene
-    pub(crate) scroll_target: Option<(NodeId, f64)>,
+    pub(crate) scroll_target: Option<(NodeId, f64, f64)>,
     pub(crate) dom: &'dom BaseDocument,
     pub(crate) scale: f64,
     pub(crate) width: u32,
@@ -762,7 +762,7 @@ impl<'dom, 'a> BlitzDomPainter<'dom, 'a> {
                                 cx.draw_inline_layout(scene, content_position);
                                 cx.draw_marker(scene, content_position);
                                 if !split_clip {
-                                    if let Some((target, travel)) = self.scroll_target
+                                    if let Some((target, origin, travel)) = self.scroll_target
                                         && target == node_id
                                         && should_clip
                                         && !is_text_input
@@ -774,7 +774,12 @@ impl<'dom, 'a> BlitzDomPainter<'dom, 'a> {
                                         crate::scroll_boundary(scene);
                                         let overscan = child_clip_rect
                                             .union(child_clip_rect + Vec2::new(0., travel));
-                                        cx.draw_children(scene, cx.transform, overscan, None);
+                                        let layer_transform =
+                                            unscrolled_transform.then_translate(Vec2::new(
+                                                -node.scroll_offset().x * self.scale,
+                                                -origin,
+                                            ));
+                                        cx.draw_children(scene, layer_transform, overscan, None);
                                         crate::scroll_boundary(scene);
                                     } else {
                                         cx.draw_children(

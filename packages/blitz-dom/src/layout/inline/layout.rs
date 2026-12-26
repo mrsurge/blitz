@@ -558,7 +558,17 @@ impl LayoutPassState<'_> {
                 let contain_layout = box_style.slow_clone_contain().contains(Contain::LAYOUT);
                 let exports_baseline = !(contain_layout
                     || (baseline_source == BaselineSource::Auto && is_block_axis_scroll_container));
-                let box_inputs = inline_box_inputs(style.size().width, margin, child_inputs);
+                let mut box_inputs = inline_box_inputs(style.size().width, margin, child_inputs);
+                // Line ascent and descent need the child's exported baseline.
+                // Taffy's ComputeSize cache returns size alone on a hit.
+                if exports_baseline
+                    && !is_out_of_flow
+                    && !is_floated
+                    && inputs.axis != RequestedAxis::Horizontal
+                {
+                    box_inputs.run_mode = RunMode::PerformLayout;
+                    box_inputs.axis = RequestedAxis::Both;
+                }
                 drop(style);
 
                 if is_out_of_flow || is_floated {

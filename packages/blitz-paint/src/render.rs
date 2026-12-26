@@ -707,8 +707,19 @@ impl<'dom, 'a> BlitzDomPainter<'dom, 'a> {
 
                 let border_box = cx.frame.border_box_path().bounding_box();
                 let filter = convert_filters(&effects.filter.0, border_box).map(Arc::new);
-                let backdrop_filter =
-                    convert_filters(&effects.backdrop_filter.0, border_box).map(Arc::new);
+                // A backdrop is sampled only inside the CSS border shape.
+                // When the box covers it completely, retaining this dependency
+                // would prevent independent composition of unrelated panes.
+                let backdrop_filter = if !effects.backdrop_filter.0.is_empty()
+                    && paints_own_box
+                    && filter.is_none()
+                    && !mask_layer_pushed
+                    && cx.opaque_border_background()
+                {
+                    None
+                } else {
+                    convert_filters(&effects.backdrop_filter.0, border_box).map(Arc::new)
+                };
 
                 // Adjust effect layer clip by filter expansion area
                 //

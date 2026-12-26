@@ -128,6 +128,22 @@ impl<'a> ImageLayerStyles<'a> {
 }
 
 impl ElementCx<'_, '_> {
+    /// The color uses the last layer's clip, regardless of image opacity.
+    /// A propagated canvas background is not painted by this box.
+    pub(super) fn opaque_border_background(&self) -> bool {
+        let bg = self.style.get_background();
+        let last = bg.background_image.0.len() - 1;
+        self.context.canvas_background_node_id != Some(self.node.id)
+            && self.style.get_effects().opacity == 1.0
+            && *get_cyclic(&bg.background_clip.0, last) == StyloBackgroundClip::BorderBox
+            && bg
+                .background_color
+                .resolve_to_absolute(&self.style.clone_color())
+                .as_srgb_color()
+                .components[3]
+                == 1.0
+    }
+
     pub(super) fn draw_background(&self, scene: &mut impl PaintScene) {
         let bg_styles = &self.style.get_background();
         let image_data = &self.element.background_images;

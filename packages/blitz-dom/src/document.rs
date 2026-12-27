@@ -1968,6 +1968,83 @@ impl BaseDocument {
         }
     }
 
+    /// A changed subtree can affect a :has() anchor when any of its
+    /// elements participates in a relative selector. Sibling adjacency,
+    /// structural pseudo-classes and shadow scopes can change outside the
+    /// subtree, so retain the conservative path in those cases.
+    pub fn relative_selectors_may_depend_on_subtree(&self, root: NodeId) -> bool {
+        use selectors::matching::ElementSelectorFlags as Flags;
+        let Some(parent) = self.nodes[root].parent else {
+            return false;
+        };
+        if self.containing_shadow_root(root).is_some()
+            || !self.nodes[parent].is_element()
+            || self.nodes[parent].selector_flags().get().intersects(
+                Flags::HAS_SLOW_SELECTOR
+                    | Flags::HAS_SLOW_SELECTOR_LATER_SIBLINGS
+                    | Flags::HAS_EDGE_CHILD_SELECTOR
+                    | Flags::HAS_EMPTY_SELECTOR,
+            )
+        {
+            return true;
+        }
+        let quirks = self.stylist.quirks_mode();
+        self.stylist.iter_origins().any(|(data, _)| {
+            let extra = data.relative_invalidation_map_attributes();
+            if !extra.used {
+                return false;
+            }
+            let map = data.relative_selector_invalidation_map();
+            // A child mutation may change the parent's :empty state. Check
+            // structural dependencies against their indexed candidates.
+            let structural = |id: NodeId| {
+                !extra.ts_state_to_selector.is_empty()
+                    && !extra.ts_state_to_selector.lookup(
+                        BlitzNode(&self.nodes[id]),
+                        quirks,
+                        None,
+                        |_| false,
+                    )
+            };
+            if !extra.any_to_selector.is_empty()
+                || structural(parent)
+                || !map.state_affecting_selectors.is_empty()
+                || !map.custom_state_affecting_selectors.is_empty()
+                || !map.document_state_selectors.is_empty()
+            {
+                return true;
+            }
+            let mut pending = vec![root];
+            while let Some(id) = pending.pop() {
+                let node = &self.nodes[id];
+                let Some(el) = node.element_data() else {
+                    continue;
+                };
+                if structural(id)
+                    || extra
+                        .type_to_selector
+                        .contains_key(GenericAtomIdent::cast(&el.name.local))
+                    || el
+                        .id
+                        .as_ref()
+                        .is_some_and(|id| map.id_to_selector.get(id, quirks).is_some())
+                    || el
+                        .classes
+                        .iter()
+                        .any(|c| map.class_to_selector.get(c, quirks).is_some())
+                    || el.attrs().iter().any(|a| {
+                        map.other_attribute_affecting_selectors
+                            .contains_key(GenericAtomIdent::cast(&a.name.local))
+                    })
+                {
+                    return true;
+                }
+                pending.extend(node.children.iter().copied());
+            }
+            false
+        })
+    }
+
     /// Check document-scope relative selectors before requesting ancestor restyles.
     /// Unknown attributes may also affect pseudo-classes, so keep them conservative.
     pub fn relative_selectors_may_depend_on_attribute(

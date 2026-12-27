@@ -153,6 +153,7 @@ impl BaseDocument {
         // have changed, then we should clear it's layout cache.
         let mut invalidate_anonymous_ancestors = false;
         if damage.intersects(ONLY_RELAYOUT | CONSTRUCT_BOX) {
+            crate::resolve::count_layout(|stats| stats.invalidated += 1);
             node.invalidate_layout_cache();
             invalidate_anonymous_ancestors = true;
             damage.remove(ONLY_RELAYOUT);

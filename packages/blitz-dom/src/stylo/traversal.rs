@@ -41,6 +41,15 @@ impl crate::document::BaseDocument {
     pub fn resolve_stylist(&mut self, now: f64) {
         style::thread_state::enter(ThreadState::LAYOUT);
 
+        let trace = crate::resolve::STATS.with_borrow(Option::is_some);
+        let mut stamp = trace.then(std::time::Instant::now);
+        let mut phases = Vec::new();
+        let mut mark = |name| {
+            if let Some(start) = stamp.as_mut() {
+                phases.push((name,start.elapsed().as_micros()));
+                *start = std::time::Instant::now();
+            }
+        };
         let guard = &self.guard;
         let guards = StylesheetGuards {
             author: &guard.read(),
@@ -53,6 +62,7 @@ impl crate::document::BaseDocument {
             .flush(&guards)
             .process_style(root, Some(&self.snapshots));
 
+        mark("flush");
         // Synchronous geometry reads can resolve styles many times in a
         // frame. Ordinary mutation hints still run on every traversal.
         let new_sample = self.last_animation_sample.replace(now) != Some(now);
@@ -139,8 +149,10 @@ impl crate::document::BaseDocument {
         // components/layout_2020/lib.rs:983
         let root = BlitzNode(self.root_element());
         // dbg!(root);
+        mark("setup");
         let token = RecalcStyle::pre_traverse(root, &context);
 
+        mark("pre");
         let mut nodes_needing_style_image_flush = Vec::new();
         if token.should_traverse() {
             // Style the elements, resolving their data
@@ -154,7 +166,12 @@ impl crate::document::BaseDocument {
             });
             let pool_guard = parallel.then(|| STYLE_THREAD_POOL.pool());
             let rayon_pool = pool_guard.as_ref().and_then(|g| g.as_ref());
+        mark("lock");
             style::driver::traverse_dom(&traverser, token, rayon_pool);
+        mark("traverse");
+            if let Some(stats) = traverser.visits.as_mut() {
+                eprintln!("style_visits {:?}",stats.get_mut().unwrap());
+            }
             nodes_needing_style_image_flush =
                 std::mem::take(traverser.nodes_needing_style_image_flush.get_mut().unwrap());
             // A subtree that becomes `display: none` skips the out-of-flow pass.
@@ -207,8 +224,11 @@ impl crate::document::BaseDocument {
         self.has_active_animations = sets.values().any(|state| state.needs_animation_ticks());
 
         // Maybe run garbage collection. Stylo has internal to determine whether to run or not.
+        mark("cleanup");
         self.stylist.rule_tree().maybe_gc();
 
+        mark("gc");
+        if trace {eprintln!("style_phases {phases:?}");}
         style::thread_state::exit(ThreadState::LAYOUT);
     }
 
@@ -276,7 +296,15 @@ impl RegisteredSpeculativePainters for RegisteredPaintersImpl {
     }
 }
 
+#[derive(Default,Debug)]
+struct Visits {
+    total: u32, styled: u32, matched: u32, shared: u32, initial: u32,
+    match_ns: u128, other_ns: u128,
+    tags: std::collections::BTreeMap<String,u32>,
+}
+
 pub struct RecalcStyle<'a> {
+    visits: Option<Mutex<Visits>>,
     context: SharedStyleContext<'a>,
     /// Nodes whose `background-image`/`mask-image` layers need flushing to
     /// dedicated storage on the node (see `flush_image_layers_from_style`)
@@ -288,6 +316,7 @@ pub struct RecalcStyle<'a> {
 impl<'a> RecalcStyle<'a> {
     pub fn new(context: SharedStyleContext<'a>) -> Self {
         RecalcStyle {
+            visits: crate::resolve::STATS.with_borrow(|s| s.is_some().then(Mutex::default)),
             context,
             nodes_needing_style_image_flush: Mutex::new(Vec::new()),
             newly_hidden_nodes: Mutex::new(Vec::new()),
@@ -308,7 +337,26 @@ impl<'dom> DomTraversal<BlitzNode<'dom>> for RecalcStyle<'_> {
             let mut data = unsafe { el.ensure_data() };
             let was_displayed =
                 data.styles.get_primary().is_some() && !data.styles.is_display_none();
+            let before = self.visits.as_ref().map(|_| {
+                let stats = &context.thread_local.statistics;
+                (stats.elements_styled,stats.elements_matched,stats.styles_shared,!data.has_styles(),std::time::Instant::now())
+            });
             recalc_style_at(self, context, el, &mut data, note_child);
+            if let (Some(stats),Some((styled,matched,shared,initial,start))) = (&self.visits,before) {
+                let elapsed = start.elapsed().as_nanos();
+                let after = &context.thread_local.statistics;
+                let mut v = stats.lock().unwrap();
+                v.total += 1;
+                v.styled += after.elements_styled-styled;
+                v.matched += after.elements_matched-matched;
+                v.shared += after.styles_shared-shared;
+                v.initial += initial as u32;
+                if after.elements_matched > matched {v.match_ns += elapsed;} else {v.other_ns += elapsed;}
+                if after.elements_styled > styled {
+                    let class = el.0.attr("class".into()).unwrap_or("").split_whitespace().next().unwrap_or("-");
+                    *v.tags.entry(class.to_string()).or_default() += 1;
+                }
+            }
 
             if was_displayed && data.styles.is_display_none() {
                 self.newly_hidden_nodes.lock().unwrap().push(el.id);

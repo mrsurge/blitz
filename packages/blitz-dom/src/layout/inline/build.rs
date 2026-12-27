@@ -115,7 +115,14 @@ pub(crate) fn build_inline_layout_into(
         );
     }
 
+    let start = crate::resolve::STATS.with_borrow(|stats| stats.as_ref().map(|_| std::time::Instant::now()));
     text_layout.text = builder.build_into(&mut text_layout.layout);
+    if let Some(start) = start {
+        crate::resolve::count_layout(|stats| {
+            stats.shaped += 1;
+            stats.shape_us += start.elapsed().as_micros();
+        });
+    }
     return;
 
     fn build_inline_layout_recursive(

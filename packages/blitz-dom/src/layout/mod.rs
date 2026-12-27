@@ -779,10 +779,11 @@ impl taffy::CacheTree for LayoutPassState<'_> {
         node_id: NodeId,
         inputs: &taffy::LayoutInput,
     ) -> Option<taffy::LayoutOutput> {
-        self.node_from_id(node_id)
-            .try_layout_data()?
-            .cache
-            .get(inputs)
+        let cached = self.node_from_id(node_id).try_layout_data().and_then(|data| data.cache.get(inputs));
+        crate::resolve::count_layout(|stats| {
+            if cached.is_some() {stats.hits += 1;} else {stats.misses += 1;}
+        });
+        cached
     }
 
     #[inline]

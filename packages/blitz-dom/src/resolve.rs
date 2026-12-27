@@ -33,6 +33,24 @@ use crate::{
     node::TextBrush,
 };
 
+#[derive(Default, Debug)]
+pub(crate) struct LayoutStats {
+    pub invalidated: usize,
+    pub rebuilt: usize,
+    pub hits: usize,
+    pub misses: usize,
+    pub shaped: usize,
+    pub shape_us: u128,
+}
+thread_local! {
+    pub(crate) static STATS: RefCell<Option<LayoutStats>> = const { RefCell::new(None) };
+}
+pub(crate) fn count_layout(f: impl FnOnce(&mut LayoutStats)) {
+    STATS.with_borrow_mut(|stats| {
+        if let Some(stats) = stats { f(stats); }
+    });
+}
+
 impl BaseDocument {
     /// Restyle the tree and then relayout it
     pub fn resolve(&mut self, current_time_for_animations: f64) {
@@ -75,6 +93,16 @@ impl BaseDocument {
 
         let root_node_id = self.root_element().id;
         debug_timer!(timer, feature = "log-phase-times");
+        static TRACE: std::sync::LazyLock<bool> = std::sync::LazyLock::new(|| std::env::var_os("DIODE_TRACE_BLITZ").is_some());
+        let previous = if *TRACE { STATS.replace(Some(LayoutStats::default())) } else { None };
+        let mut stamp = TRACE.then(std::time::Instant::now);
+        let mut phases = Vec::new();
+        let mut mark = |phase| {
+            if let Some(start) = stamp.as_mut() {
+                phases.push((phase,start.elapsed().as_micros()));
+                *start = std::time::Instant::now();
+            }
+        };
 
         // Apply any device changes (viewport resize, zoom, color-scheme, etc)
         // accumulated since the last resolve as a single device rebuild.
@@ -84,6 +112,7 @@ impl BaseDocument {
         let was_animating = self.has_active_animations;
         self.resolve_stylist(current_time_for_animations);
         timer.record_time("style");
+        mark("style");
 
         // Non-incremental mode is "every node is damaged every frame": mark the
         // whole tree and let the same damage pipeline reconstruct and relayout
@@ -96,12 +125,14 @@ impl BaseDocument {
         // Propagate damage flags (from mutation and restyles) up and down the tree
         self.propagate_damage_flags(root_node_id);
         timer.record_time("damage");
+        mark("damage");
 
         // Fix up tree for layout (insert anonymous blocks as necessary, etc)
         self.resolve_layout_children();
         #[cfg(debug_assertions)]
         self.assert_layout_parents_consistent();
         timer.record_time("construct");
+        mark("construct");
 
         self.resolve_deferred_tasks();
         // Flush background/mask images from style to dedicated storage on the
@@ -109,6 +140,7 @@ impl BaseDocument {
         // pseudo-element box construction), fetching any not-yet-loaded images.
         self.flush_pending_style_images();
         timer.record_time("pconstruct");
+        mark("pconstruct");
 
         // Next we resolve layout with the data resolved by stlist
         self.resolve_layout();
@@ -116,6 +148,7 @@ impl BaseDocument {
         self.clamp_scroll_animation();
         self.check_resize_observers();
         timer.record_time("layout");
+        mark("layout");
         self.nodes.bump_geometry_generation();
 
         // Resolve transforms
@@ -123,12 +156,14 @@ impl BaseDocument {
         self.flags.remove(DocumentFlags::RESOLVE_ALL_TRANSFORMS);
         self.resolve_transforms(root_node_id, resolve_all);
         timer.record_time("transform");
+        mark("transform");
 
         // Build paint children / stacking contexts for damaged subtrees. Runs
         // after layout and transforms so that stacking-context roots created by
         // this frame's transforms are picked up, and before damage is cleared.
         self.build_paint_tree(root_node_id);
         timer.record_time("paint_tree");
+        mark("paint_tree");
 
         // Clear all damage and dirty flags, walking only subtrees which are
         // marked as (potentially) containing damage.
@@ -145,6 +180,7 @@ impl BaseDocument {
         }
         self.clear_damage_and_dirty_flags(doc_node_id);
         timer.record_time("c_damage");
+        mark("c_damage");
 
         // Re-resolve the hover node from the pointer position against the fresh
         // layout. This must run *after* the damage/dirty flags are cleared
@@ -181,7 +217,12 @@ impl BaseDocument {
         }
         self.subdoc_is_animating = subdoc_is_animating;
         timer.record_time("subdocs");
+        mark("subdocs");
 
+        if *TRACE {
+            let stats = STATS.replace(previous).unwrap();
+            eprintln!("blitz_profile {phases:?} {stats:?}");
+        }
         timer.print_times(&format!("Resolve({}): ", self.id()));
     }
 
@@ -295,6 +336,7 @@ impl BaseDocument {
                 }
 
                 let mut collected = LayoutChildren::default();
+                count_layout(|stats| stats.rebuilt += 1);
                 collect_layout_children(doc, node_id, &mut collected);
                 let layout_children = collected.children;
                 doc.nodes[node_id].anonymous_blocks = collected.anonymous_blocks;

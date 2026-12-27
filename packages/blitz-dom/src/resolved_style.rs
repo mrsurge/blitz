@@ -818,3 +818,62 @@ fn canonicalize_computed_alignment(property_name: &str, value: String) -> String
         .replace("flex-start", "flow-start")
         .replace("flex-end", "flow-end")
 }
+
+impl BaseDocument {
+    /// Infer a top toolbar's horizontal preview constraint in CSS pixels.
+    /// Follow one hit path rather than scanning a document on every frame.
+    /// Returns (flexible start, gap midpoint, bar bottom) for a single-line
+    /// row with one growing item and a trailing group.
+    pub fn top_flex_constraint(&self) -> Option<(f64, f64, f64)> {
+        use taffy::CoreStyle;
+        let width = self.viewport().window_size.0 as f64 / self.viewport().scale_f64();
+        let mut node = self.get_node(self.element_from_point((width / 2.) as f32, 8.)?)?;
+        loop {
+            if let Some(style) = node.primary_styles() {
+                let position = style.get_position();
+                if style.clone_display().inside() == DisplayInside::Flex
+                    && stylo_taffy::convert::flex_direction(position.flex_direction) == taffy::FlexDirection::Row
+                    && stylo_taffy::convert::flex_wrap(position.flex_wrap) == taffy::FlexWrap::NoWrap
+                    && node.layout_style().direction() == taffy::Direction::Ltr
+                    && !style.writing_mode.is_vertical()
+                {
+                    let bar = self.get_client_bounding_rect(node.id)?;
+                    if (0.0..=1.0).contains(&bar.x) && (0.0..=1.0).contains(&bar.y)
+                        && (width - bar.x - bar.width).abs() <= 1.5
+                        && (12.0..=128.0).contains(&bar.height)
+                    {
+                        let children = node.layout_children.borrow();
+                        let mut previous = bar.x;
+                        let mut grow = None;
+                        let mut split = None;
+                        for &id in children.as_ref()?.iter() {
+                            let child = self.get_node(id)?;
+                            let cs = child.primary_styles()?;
+                            let rect = self.get_client_bounding_rect(id)?;
+                            if rect.width == 0. && rect.height == 0. { continue; }
+                            if cs.clone_position().is_absolutely_positioned()
+                                || child.element_data().is_some_and(|e| e.transform.is_some())
+                                || rect.x < previous - 0.5 || rect.y < bar.y - 0.5
+                                || rect.y + rect.height > bar.y + bar.height + 0.5
+                                || rect.x + rect.width > width + 0.5 {
+                                return None;
+                            }
+                            if grow.is_some() && split.is_none() {
+                                if rect.x - previous < 4. { return None; }
+                                split = Some((rect.x + previous) / 2.);
+                            }
+                            let factor = cs.get_position().flex_grow.0;
+                            if factor > 0. {
+                                if factor < 1. || grow.is_some() { return None; }
+                                grow = Some(rect.x);
+                            }
+                            previous = rect.x + rect.width;
+                        }
+                        return Some((grow?, split?, bar.y + bar.height));
+                    }
+                }
+            }
+            node = node.parent_node()?;
+        }
+    }
+}

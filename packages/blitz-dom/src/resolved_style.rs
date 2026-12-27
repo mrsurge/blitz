@@ -349,6 +349,28 @@ impl BaseDocument {
         if !node.flags.is_in_document() {
             return String::new();
         }
+        // A skipped branch has no local custom declarations below its root.
+        // Resolve inherited CSSOM reads there, including variables added since
+        // the last full traversal. Keep non-inheriting registrations local.
+        if property_name.starts_with("--") && node.primary_styles().is_some() {
+            let mut cursor = node.parent_node();
+            while let Some(parent) = cursor {
+                if let Some(data) = parent.try_stylo_element_data().and_then(|s| s.get()) {
+                    if data.deferred_variables.is_some() {
+                        if let Ok(property) = PropertyId::parse_enabled_for_all_content(property_name) {
+                            if let Err(PropertyDeclarationId::Custom(name)) = property.as_shorthand() {
+                                if data.styles.primary().custom_properties().inherited.get(name).is_some()
+                                    || node.primary_styles().unwrap().custom_properties().inherited.get(name).is_some() {
+                                    return self.resolved_style_value(parent.id, property_name);
+                                }
+                            }
+                        }
+                        break;
+                    }
+                }
+                cursor = parent.parent_node();
+            }
+        }
         // Elements inside a `display: none` subtree are skipped by the style
         // traversal, so their style has to be computed on demand.
         let undisplayed_styles;

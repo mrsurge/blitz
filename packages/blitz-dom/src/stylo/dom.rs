@@ -602,6 +602,10 @@ impl<'a> TElement for BlitzNode<'a> {
         false
     }
 
+    fn variable_branch_candidate(&self) -> bool {
+        self.0.children.len() >= 4
+    }
+
     fn may_have_animations(&self) -> bool {
         self.element_data()
             .is_some_and(|data| data.may_have_animations.load(Ordering::Relaxed))

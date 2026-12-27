@@ -648,7 +648,28 @@ impl LayoutPassState<'_> {
                         }
                         compute_flexbox_layout(self, node_id, inputs)
                     }
-                    Display::Grid => compute_grid_layout(self, node_id, inputs),
+                    Display::Grid => {
+                        // An opted-in vertical list promises stable row heights and
+                        // no escaping overflow. Keep an overscan band for wheel input.
+                        let id = dom_node_id(node_id);
+                        if !self.materializing_rows && inputs.run_mode == RunMode::PerformLayout {
+                            let row = &self.nodes[id];
+                            if let Some(width) = inputs.known_dimensions.width {
+                                let old = row.unrounded_layout();
+                                let height = inputs.known_dimensions.height.unwrap_or(old.size.height);
+                                if height > 0. && height == old.size.height && width > 0.
+                                    && old.size.width > 0. && width != old.size.width
+                                    && !row.cache().is_empty()
+                                    && self.outside_row_band(id, 256.)
+                                {
+                                    self.deferred_rows.insert(id);
+                                    return taffy::LayoutOutput::from_outer_size(taffy::Size {width, height});
+                                }
+                            }
+                        }
+                        self.deferred_rows.remove(&id);
+                        compute_grid_layout(self, node_id, inputs)
+                    },
                     Display::None => taffy::LayoutOutput::HIDDEN,
                 }
             }

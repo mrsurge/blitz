@@ -275,6 +275,8 @@ pub struct BaseDocument {
     /// every node is treated as damaged on every `resolve`, so the same damage
     /// pipeline reconstructs and relays out the whole tree.
     pub(crate) incremental_layout: bool,
+    pub(crate) deferred_rows: HashSet<NodeId>,
+    pub(crate) materializing_rows: bool,
     pub(crate) paint_revision: u64,
     resource_revision: u64,
     /// How deeply this document is nested within other documents
@@ -555,6 +557,8 @@ impl BaseDocument {
             pending_device_changes: DeviceChanges::empty(),
             flags: DocumentFlags::empty(),
             style_threading: config.style_threading,
+            deferred_rows: HashSet::new(),
+            materializing_rows: false,
             paint_revision: 0,
             resource_revision: 0,
             incremental_layout: config.incremental.unwrap_or(true),

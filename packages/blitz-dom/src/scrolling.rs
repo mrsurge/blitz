@@ -489,6 +489,12 @@ impl BaseDocument {
     /// Write a scroll target's offset (which must already be clamped to its scrollable
     /// range), dispatching a `scroll` event and returning whether the offset changed.
     pub(crate) fn write_scroll_offset(&mut self, target: ScrollTarget, offset: Point<f64>) -> bool {
+        // Compositor scroll can sample beyond the current visible band.
+        if !self.deferred_rows.is_empty() {
+            self.materialize_rows();
+            self.paint_revision = self.paint_revision.wrapping_add(1);
+            self.nodes.bump_geometry_generation();
+        }
         match self.canonical_scroll_target(target) {
             ScrollTarget::Viewport => {
                 let initial = self.viewport_scroll();

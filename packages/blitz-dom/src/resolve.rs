@@ -495,6 +495,65 @@ impl BaseDocument {
     /// TODO: update taffy to use an associated type instead of slab key
     /// TODO: update taffy to support traited styles so we don't even need to rely on taffy for storage
     pub fn resolve_layout(&mut self) {
+        self.layout_pass();
+        // A viewport growth or a changed row position can reveal retained
+        // descendants without a scroll event. Revalidate before observers.
+        if self.deferred_rows.iter().any(|&id| !self.outside_row_band(id, 128.)) {
+            self.materialize_rows();
+        }
+    }
+
+    // Nested list items are relative to their local branch, not the scrollport.
+    // Reject tall branches so their child rows can be considered individually.
+    pub(crate) fn outside_row_band(&self, id: NodeId, margin: f32) -> bool {
+        let Some(mut node) = self.nodes.get(id) else { return false };
+        let height = node.unrounded_layout().size.height;
+        if height > 128. { return false; }
+        let mut y = 0.;
+        while let Some(parent) = node.layout_parent.get() {
+            y += node.unrounded_layout().location.y;
+            let Some(next) = self.nodes.get(parent) else { return false };
+            node = next;
+            y -= node.scroll_offset().y as f32;
+            if node.attr("data-diode-fixed-rows".into()).is_some() {
+                return node.client_height() > 0.
+                    && (y + height < -margin || y > node.client_height() + margin);
+            }
+        }
+        false
+    }
+
+    /// Resolve pending descendant geometry on demand before exposing it to script.
+    pub fn ensure_row_geometry(&mut self, id: NodeId) {
+        if self.deferred_rows.is_empty() { return; }
+        let mut cursor = self.nodes.get(id);
+        while let Some(node) = cursor {
+            if self.deferred_rows.contains(&node.id) {
+                self.materialize_rows();
+                self.nodes.bump_geometry_generation();
+                self.flags.insert(DocumentFlags::RESOLVE_ALL_TRANSFORMS);
+                self.paint_revision = self.paint_revision.wrapping_add(1);
+                break;
+            }
+            cursor = node.parent_node();
+        }
+    }
+
+    pub(crate) fn materialize_rows(&mut self) {
+        if self.deferred_rows.is_empty() { return; }
+        for id in self.deferred_rows.drain() {
+            let mut cursor = Some(id);
+            while let Some(node) = cursor.and_then(|id| self.nodes.get_mut(id)) {
+                node.clear_layout_cache();
+                cursor = node.layout_parent.get();
+            }
+        }
+        self.materializing_rows = true;
+        self.layout_pass();
+        self.materializing_rows = false;
+    }
+
+    fn layout_pass(&mut self) {
         let size = self.stylist.device().au_viewport_size();
 
         let available_space = taffy::Size {

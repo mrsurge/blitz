@@ -1744,7 +1744,7 @@ impl BaseDocument {
                 self.apply_iframe_html(node_id, res.request_id, res.resolved_url, &html);
             }
             Resource::Font(bytes, overrides) => {
-                let font = Blob::new(Arc::new(bytes));
+                let font = shared_font(bytes);
                 trace_asset(self.id(), "font", font.id(), font.as_ref());
 
                 // Build a `FontInfoOverride` from the `@font-face` descriptors
@@ -4433,7 +4433,36 @@ mod change_tracking_tests {
     }
 }
 
-// Only hash on resource admission in diagnostic runs. A content match
+// Share immutable font programs across documents, never CSS face descriptors.
+// Weak entries let the last document or retained glyph run release the bytes.
+fn shared_font(bytes: blitz_traits::net::Bytes) -> Blob<u8> {
+    use linebender_resource_handle::WeakBlob;
+    use std::collections::HashMap;
+    use std::hash::{DefaultHasher, Hash, Hasher};
+    use std::sync::{LazyLock, Mutex};
+
+    static FONTS: LazyLock<Mutex<HashMap<u64, WeakBlob<u8>>>> =
+        LazyLock::new(|| Mutex::new(HashMap::new()));
+    let mut hash = DefaultHasher::new();
+    bytes.as_ref().hash(&mut hash);
+    let key = hash.finish();
+    let mut fonts = FONTS.lock().unwrap_or_else(|err| err.into_inner());
+    if let Some(existing) = fonts.get(&key).and_then(WeakBlob::upgrade) {
+        if existing.as_ref() == bytes.as_ref() {
+            return existing;
+        }
+        // A collision must never substitute an unrelated font.
+        return Blob::new(Arc::new(bytes));
+    }
+    if fonts.len() >= 64 {
+        fonts.retain(|_, font| font.upgrade().is_some());
+    }
+    let font = Blob::new(Arc::new(bytes));
+    fonts.insert(key, font.downgrade());
+    font
+}
+
+// Trace only in diagnostic runs. A content match
 // across distinct blob IDs suggests a deduplication opportunity, not RSS.
 fn trace_asset(document: usize, kind: &str, blob: u64, bytes: &[u8]) {
     use std::hash::{DefaultHasher, Hash, Hasher};
@@ -4450,4 +4479,18 @@ fn trace_asset(document: usize, kind: &str, blob: u64, bytes: &[u8]) {
         bytes.len(),
         hash.finish()
     );
+}
+
+#[test]
+fn shared_fonts_compare_content_and_release_storage() {
+    use blitz_traits::net::Bytes;
+    let first = shared_font(Bytes::from_static(b"font-A"));
+    let second = std::thread::spawn(|| shared_font(Bytes::from(Vec::from(*b"font-A"))))
+        .join()
+        .unwrap();
+    assert_eq!(first.id(), second.id());
+    assert_ne!(first.id(), shared_font(Bytes::from_static(b"font-B")).id());
+    let weak = first.downgrade();
+    drop((first, second));
+    assert!(weak.upgrade().is_none());
 }

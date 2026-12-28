@@ -1745,6 +1745,7 @@ impl BaseDocument {
             }
             Resource::Font(bytes, overrides) => {
                 let font = Blob::new(Arc::new(bytes));
+                trace_asset(self.id(), "font", font.id(), font.as_ref());
 
                 // Build a `FontInfoOverride` from the `@font-face` descriptors
                 // captured during stylesheet parsing. Without this, parley
@@ -1802,6 +1803,9 @@ impl BaseDocument {
         );
 
         // Cache the image
+        if let ImageData::Raster(raster) = &image {
+            trace_asset(self.id(), "rgba", raster.data.id(), raster.data.as_ref());
+        }
         self.image_cache.insert(url.to_string(), image.clone());
 
         // Apply to all waiting nodes
@@ -4427,4 +4431,23 @@ mod change_tracking_tests {
         doc.clear_focus();
         assert!(doc.has_changes());
     }
+}
+
+// Only hash on resource admission in diagnostic runs. A content match
+// across distinct blob IDs suggests a deduplication opportunity, not RSS.
+fn trace_asset(document: usize, kind: &str, blob: u64, bytes: &[u8]) {
+    use std::hash::{DefaultHasher, Hash, Hasher};
+    static TRACE: std::sync::LazyLock<bool> =
+        std::sync::LazyLock::new(|| std::env::var_os("DIODE_TRACE_MEMORY").is_some());
+    if !*TRACE {
+        return;
+    }
+    let mut hash = DefaultHasher::new();
+    bytes.hash(&mut hash);
+    eprintln!(
+        "asset_memory {} {document} {kind} {blob} {} {:016x}",
+        std::thread::current().name().unwrap_or("unknown"),
+        bytes.len(),
+        hash.finish()
+    );
 }

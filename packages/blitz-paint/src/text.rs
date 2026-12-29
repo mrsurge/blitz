@@ -124,6 +124,32 @@ pub(crate) fn stroke_text<'a>(
     deco_boxes.clear();
     run_records.clear();
 
+    // CSS text-overflow is paint-only. Keep Parley's original line breaks,
+    // selection indices, scroll extent and hit-testing geometry intact.
+    let overflow = doc.get_node(inline_root_id).and_then(|node| {
+        use style::values::{computed::Overflow, specified::text::TextOverflowSide};
+        let styles = node.primary_styles()?;
+        let policy = &styles.get_text().text_overflow;
+        if matches!(styles.clone_overflow_x(), Overflow::Visible)
+            || !matches!(policy.second, TextOverflowSide::Ellipsis)
+        {
+            return None;
+        }
+        // With unicode-bidi: plaintext the paragraph's resolved base
+        // direction can differ from the CSS direction of its container.
+        let rtl = policy.sides_are_logical
+            && node
+                .element_data()
+                .and_then(|el| el.inline_layout_data.as_ref())
+                .map_or_else(
+                    || styles.clone_direction() == style::computed_values::direction::T::Rtl,
+                    |data| data.layout.is_rtl(),
+                );
+        let left = node.scroll_offset().x * scale;
+        let width = node.unrounded_layout().content_box_width() as f64 * scale;
+        Some((left, left + width, rtl))
+    });
+
     // Persistent stack mirroring the ancestor path (inline root -> current run's
     // node) as we walk the runs. The `text-decoration-*` properties are *not*
     // inherited; instead a decoration set on an ancestor is propagated to the
@@ -264,6 +290,11 @@ pub(crate) fn stroke_text<'a>(
             }
         }
 
+        let marker =
+            overflow.and_then(|(left, right, rtl)| ellipsis_marker(&line, left, right, rtl));
+        if let Some((clip, _)) = &marker {
+            scene.push_clip_layer(Fill::NonZero, transform, clip);
+        }
         // Pass 2: text shadows, beneath all of the line's text and decorations.
         if line_has_shadows {
             draw_line_text_shadows(
@@ -306,7 +337,85 @@ pub(crate) fn stroke_text<'a>(
                 None,
             );
         }
+        if let Some((_, glyph)) = marker {
+            scene.pop_layer();
+            if let (Some(run), Some(record)) = (glyph_runs(&line).next(), run_records.first()) {
+                paint_glyphs(
+                    scene,
+                    &run,
+                    record.fill_color,
+                    transform,
+                    std::iter::once(glyph),
+                );
+            }
+        }
     }
+}
+
+// Reserve a marker only for overflowing lines, then back up to a shaped
+// cluster boundary. Compose in line coordinates, before the scene transform.
+fn ellipsis_marker(
+    line: &Line<'_, TextBrush>,
+    left: f64,
+    right: f64,
+    rtl: bool,
+) -> Option<(Rect, anyrender::Glyph)> {
+    use skrifa::{
+        FontRef, MetadataProvider,
+        instance::{LocationRef, Size},
+    };
+    let m = line.metrics();
+    let start = m.offset as f64;
+    let end = start + (m.advance - m.hanging_advance) as f64;
+    if (rtl && start >= left) || (!rtl && end <= right) {
+        return None;
+    }
+    let first = glyph_runs(line).next()?;
+    let run = first.run();
+    let font = FontRef::from_index(run.font().data.as_ref(), run.font().index).ok()?;
+    let id = font.charmap().map('…')?;
+    let location = LocationRef::new(bytemuck::cast_slice(run.normalized_coords()));
+    let width = font
+        .glyph_metrics(Size::new(run.font_size()), location)
+        .advance_width(id)? as f64;
+    if width > right - left {
+        return None;
+    }
+    let mut cursor = start;
+    let mut edge = if rtl { end } else { start };
+    for part in line.runs() {
+        for cluster in part.visual_clusters() {
+            if !cluster.is_ligature_continuation() {
+                if rtl && cursor >= left + width {
+                    edge = cursor;
+                    break;
+                }
+                if !rtl && cursor <= right - width {
+                    edge = cursor;
+                }
+            }
+            cursor += cluster.advance() as f64;
+        }
+        if rtl && edge < end {
+            break;
+        }
+    }
+    if (!rtl && edge <= start) || (rtl && edge >= end) {
+        return None;
+    }
+    let (x0, x1, x) = if rtl {
+        (edge, right, edge - width)
+    } else {
+        (left, edge, edge)
+    };
+    Some((
+        Rect::new(x0, m.block_min_coord as f64, x1, m.block_max_coord as f64),
+        anyrender::Glyph {
+            id: id.to_u32(),
+            x: x as f32,
+            y: first.baseline(),
+        },
+    ))
 }
 
 /// The glyph runs of a line, in order (matching the order of the recorded `RunRecord`s).
@@ -325,6 +434,26 @@ pub(crate) fn draw_glyph_run(
     glyph_run: &GlyphRun<'_, TextBrush>,
     color: Color,
     transform: Affine,
+) {
+    paint_glyphs(
+        scene,
+        glyph_run,
+        color,
+        transform,
+        glyph_run.positioned_glyphs().map(|glyph| anyrender::Glyph {
+            id: glyph.id as _,
+            x: glyph.x,
+            y: glyph.y,
+        }),
+    );
+}
+
+fn paint_glyphs(
+    scene: &mut impl PaintScene,
+    glyph_run: &GlyphRun<'_, TextBrush>,
+    color: Color,
+    transform: Affine,
+    glyphs: impl Iterator<Item = anyrender::Glyph> + Clone,
 ) {
     let run = glyph_run.run();
     let font_size = run.font_size();
@@ -356,11 +485,7 @@ pub(crate) fn draw_glyph_run(
         1.0,
         transform,
         glyph_xform,
-        glyph_run.positioned_glyphs().map(|glyph| anyrender::Glyph {
-            id: glyph.id as _,
-            x: glyph.x,
-            y: glyph.y,
-        }),
+        glyphs,
         AntiAliasing::Enabled,
     );
 }

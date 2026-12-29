@@ -269,6 +269,35 @@ impl Node {
                     }
                 }
 
+                // The standalone SVG parser cannot see stylesheets outside the
+                // snapshot. Seed inherited stroke on the root, so descendants
+                // can still override it and <use> can pass it to its instances.
+                let write_root_stroke = |writer: &mut String| {
+                    use style::properties::{LonghandId, PropertyDeclarationId};
+                    if data.name.ns != ns!(svg) {
+                        return;
+                    }
+                    let Some(styles) = self.primary_styles() else {
+                        return;
+                    };
+                    let computed =
+                        |id| styles.computed_value_to_string(PropertyDeclarationId::Longhand(id));
+                    let stroke = computed(LonghandId::Stroke);
+                    if stroke != "none" && !stroke.contains("url(") {
+                        writer.push_str(";stroke:");
+                        let stroke = stroke.replace(
+                            "currentcolor",
+                            current_color.as_deref().unwrap_or("currentColor"),
+                        );
+                        encode_quoted_attribute_to_string(&stroke, writer);
+                        writer.push_str(";stroke-width:");
+                        encode_quoted_attribute_to_string(
+                            &computed(LonghandId::StrokeWidth),
+                            writer,
+                        );
+                    }
+                };
+
                 let mut declared_prefixes = Vec::new();
                 for attr in data.attrs() {
                     if opts.skip_root_transform
@@ -336,6 +365,7 @@ impl Node {
                             writer.push(';');
                         }
                         writer.push_str("background-color:initial!important");
+                        write_root_stroke(writer);
                     }
                     writer.push('"');
                 }
@@ -343,7 +373,9 @@ impl Node {
                     && nesting == 0
                     && data.attr(local_name!("style")).is_none()
                 {
-                    writer.push_str(" style=\"background-color:initial!important\"");
+                    writer.push_str(" style=\"background-color:initial!important");
+                    write_root_stroke(writer);
+                    writer.push('"');
                 }
                 if !has_children {
                     writer.push_str(" /");

@@ -1501,6 +1501,60 @@ impl Node {
             .any(|image| !matches!(image, GenericImage::None))
     }
 
+    /// Out-of-flow descendants can bypass an overflow clip when their
+    /// containing block lies outside it. Shared by painting and hit testing.
+    pub fn escapes_overflow_clip(&self, clipper: &Node) -> bool {
+        if !self.taffy_position().is_out_of_flow() {
+            return false;
+        }
+        let mut ancestor = self.containing_block();
+        while let Some(id) = ancestor {
+            if id == clipper.id {
+                return false;
+            }
+            ancestor = self.tree()[id].containing_block();
+        }
+        true
+    }
+
+    // Coordinates are relative to the unscrolled border box. The root's
+    // overflow belongs to the viewport, not its document-sized layout box.
+    fn clips_hit(&self, x: f32, y: f32) -> bool {
+        if self.layout_parent.get().is_none() {
+            return false;
+        }
+        let layout = self.final_layout();
+        self.primary_styles().is_some_and(|style| {
+            (style.clone_overflow_x() != Overflow::Visible
+                && (x < layout.border.left || x >= layout.size.width - layout.border.right))
+                || (style.clone_overflow_y() != Overflow::Visible
+                    && (y < layout.border.top || y >= layout.size.height - layout.border.bottom))
+        })
+    }
+
+    // Hoisting bypasses intermediate hit_inner calls. Undo the offsets used
+    // by hoisted_child_position to check the same clips as Blitz paint.
+    fn clipped_on_path_to(&self, root: NodeId, mut x: f32, mut y: f32) -> bool {
+        let mut ancestor = self.containing_block();
+        while let Some(id) = ancestor {
+            if id == root {
+                break;
+            }
+            let Some(node) = self.tree().get(id) else {
+                return true;
+            };
+            x -= node.scroll_offset().x as f32;
+            y -= node.scroll_offset().y as f32;
+            if node.clips_hit(x, y) {
+                return true;
+            }
+            x += node.final_layout().location.x;
+            y += node.final_layout().location.y;
+            ancestor = node.containing_block();
+        }
+        false
+    }
+
     /// Takes an (x, y) position (relative to the *parent's* top-left corner) and returns:
     ///    - None if the position is outside of this node's bounds
     ///    - Some(HitResult) if the position is within the node but doesn't match any children
@@ -1645,6 +1699,13 @@ impl Node {
             taffy::Point { x: 0.0, y: 0.0 }
         };
 
+        // Clipped descendants must not steal input from visible siblings.
+        // Test the border box itself below even when the padding clip fails.
+        let clips_point = self.clips_hit(
+            x - self.scroll_offset().x as f32,
+            y - self.scroll_offset().y as f32,
+        );
+
         // Positive z_index hoisted children
         if matches_hoisted_content {
             if let Some(hoisted) = &self.stacking_context {
@@ -1655,6 +1716,11 @@ impl Node {
                     let pos = hoisted_child.position(self.tree(), self.id);
                     let x = x - pos.x;
                     let y = y - pos.y;
+                    if (clips_point && !child.escapes_overflow_clip(self))
+                        || child.clipped_on_path_to(self.id, x, y)
+                    {
+                        continue;
+                    }
                     if let Some(hit) = child.hit_inner(x, y, scale, scrollbar) {
                         return Some(hit);
                     }
@@ -1667,6 +1733,9 @@ impl Node {
             let Some(child) = self.tree().get(*child_id) else {
                 continue;
             };
+            if clips_point && !child.escapes_overflow_clip(self) {
+                continue;
+            }
             let child_position = child.taffy_position();
             let mut child_x = x;
             let mut child_y = y;
@@ -1701,22 +1770,17 @@ impl Node {
                     let pos = hoisted_child.position(self.tree(), self.id);
                     let x = x - pos.x;
                     let y = y - pos.y;
+                    if (clips_point && !child.escapes_overflow_clip(self))
+                        || child.clipped_on_path_to(self.id, x, y)
+                    {
+                        continue;
+                    }
                     if let Some(hit) = child.hit_inner(x, y, scale, scrollbar) {
                         return Some(hit);
                     }
                 }
             }
         }
-
-        // Line boxes are clipped to the padding box on axes where overflow is not visible.
-        let clips_point = self.primary_styles().is_some_and(|style| {
-            let x = x - self.scroll_offset().x as f32;
-            let y = y - self.scroll_offset().y as f32;
-            (style.clone_overflow_x() != Overflow::Visible
-                && (x < layout.border.left || x > size.width - layout.border.right))
-                || (style.clone_overflow_y() != Overflow::Visible
-                    && (y < layout.border.top || y > size.height - layout.border.bottom))
-        });
 
         // Inline children
         if self.flags.is_inline_root() {

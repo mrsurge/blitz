@@ -576,7 +576,7 @@ impl<'dom, 'a> BlitzDomPainter<'dom, 'a> {
                 sc.children.iter().any(|entry| {
                     node.tree()
                         .get(entry.node_id)
-                        .is_some_and(|child| escapes_overflow_clip(child, node))
+                        .is_some_and(|child| child.escapes_overflow_clip(node))
                 })
             });
 
@@ -1536,7 +1536,7 @@ impl ElementCx<'_, '_> {
             }
             if !empty {
                 if let Some((clip_transform, shape, outer_rect)) = overflow_clip {
-                    if escapes_overflow_clip(&self.node.tree()[id], self.node) {
+                    if self.node.tree()[id].escapes_overflow_clip(self.node) {
                         self.render_node(scene, id, transform, outer_rect);
                     } else {
                         self.layer_manager.maybe_with_layer(
@@ -1912,20 +1912,6 @@ fn create_css_rect(style: &ComputedValues, layout: &Layout, scale: f64) -> CssBo
     };
 
     CssBox::new(border_box, border, padding, outline_width, border_radii)
-}
-
-fn escapes_overflow_clip(child: &Node, clipper: &Node) -> bool {
-    if !child.taffy_position().is_out_of_flow() {
-        return false;
-    }
-    let mut ancestor = child.containing_block();
-    while let Some(id) = ancestor {
-        if id == clipper.id {
-            return false;
-        }
-        ancestor = child.tree()[id].containing_block();
-    }
-    true
 }
 
 /// Far enough past any viewport that an unclipped axis never clips, and small enough

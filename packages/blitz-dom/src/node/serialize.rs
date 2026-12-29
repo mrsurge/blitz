@@ -242,6 +242,33 @@ impl Node {
                     }
                 }
 
+                // Without a viewBox, SVG user units are CSS pixels. usvg otherwise
+                // infers the viewport from the ink bounds and stretches it to fit.
+                if opts.xml_namespaces
+                    && nesting == 0
+                    && data.name.ns == ns!(svg)
+                    && data.attr(local_name!("viewBox")).is_none()
+                    && let Some(styles) = self.primary_styles()
+                {
+                    use style::properties::{LonghandId, PropertyDeclarationId};
+                    for (name, id) in [
+                        (local_name!("width"), LonghandId::Width),
+                        (local_name!("height"), LonghandId::Height),
+                    ] {
+                        if data.attr(name).is_none() {
+                            let value = styles
+                                .computed_value_to_string(PropertyDeclarationId::Longhand(id));
+                            if value.ends_with("px") {
+                                writer.push(' ');
+                                writer.push_str(id.name());
+                                writer.push_str("=\"");
+                                writer.push_str(&value);
+                                writer.push('"');
+                            }
+                        }
+                    }
+                }
+
                 let mut declared_prefixes = Vec::new();
                 for attr in data.attrs() {
                     if opts.skip_root_transform
@@ -269,6 +296,36 @@ impl Node {
                         encode_quoted_attribute_to_string(&value, writer);
                     } else {
                         encode_quoted_attribute_to_string(&attr.value, writer);
+                    }
+                    // usvg has no access to the document's custom properties. Feed
+                    // it the cascaded inline paints without modifying the DOM or
+                    // introducing defaults on elements that inherit from <use>.
+                    if opts.xml_namespaces
+                        && data.name.ns == ns!(svg)
+                        && attr.name.local == local_name!("style")
+                        && attr.value.contains("var(")
+                        && let (Some(lock), Some(block), Some(styles)) =
+                            (&data.guard, &data.style_attribute, self.primary_styles())
+                    {
+                        use style::properties::{LonghandId, PropertyDeclarationId};
+                        let guard = lock.read();
+                        let declarations = block.read_with(&guard);
+                        for id in [LonghandId::Fill, LonghandId::Stroke] {
+                            let property = PropertyDeclarationId::Longhand(id);
+                            if declarations.contains(property) {
+                                let value = styles.computed_value_to_string(property);
+                                if !value.contains("url(") {
+                                    writer.push(';');
+                                    writer.push_str(id.name());
+                                    writer.push(':');
+                                    let value = value.replace(
+                                        "currentcolor",
+                                        current_color.as_deref().unwrap_or("currentColor"),
+                                    );
+                                    encode_quoted_attribute_to_string(&value, writer);
+                                }
+                            }
+                        }
                     }
                     if opts.skip_root_background
                         && nesting == 0

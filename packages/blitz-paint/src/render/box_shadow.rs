@@ -5,7 +5,7 @@ use blitz_dom::CopyStyleGetters;
 use kurbo::Vec2;
 use style::values::computed::BoxShadow;
 
-impl ElementCx<'_, '_> {
+impl<V: crate::ViewportSink> ElementCx<'_, '_, V> {
     pub(super) fn draw_outset_box_shadow(&self, scene: &mut impl PaintScene) {
         let box_shadow = &self.style.get_effects().box_shadow.0;
         if !box_shadow.iter().any(|s| !s.inset) {

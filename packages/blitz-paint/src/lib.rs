@@ -91,6 +91,89 @@ pub fn paint_with_viewports(
     retain_scroll_range: bool,
     cache: Option<ViewportCache>,
 ) {
+    paint_with_sink(
+        scene,
+        doc,
+        scale,
+        width,
+        height,
+        x_offset,
+        y_offset,
+        recorder.map(|record| SceneSink { record, cache }),
+        retain_scroll_range,
+    );
+}
+
+/// Placement of a recorded scrollport at its position in paint order.
+#[derive(Clone, Copy, Debug)]
+pub struct ViewportPlacement {
+    pub node: NodeId,
+    pub bounds: kurbo::Rect,
+    pub offset: f64,
+    pub origin: f64,
+    pub travel: f64,
+}
+
+/// The sink owns child recording and placement. Blitz owns eligibility,
+/// cache identity and invalidation. Nested viewports finish before their parent.
+pub trait ViewportSink {
+    type Child: PaintScene;
+    /// Return false to skip key construction and volatility checks.
+    fn cache_enabled(&self) -> bool {
+        true
+    }
+    fn begin(&self, placement: ViewportPlacement) -> Self::Child;
+    fn lookup(&self, _key: ViewportKey) -> Option<Self::Child> {
+        None
+    }
+    fn store(&self, _key: ViewportKey, _child: &Self::Child) {}
+    fn finish(
+        &self,
+        parent: &mut impl PaintScene,
+        placement: ViewportPlacement,
+        child: Self::Child,
+    );
+}
+
+pub(crate) struct SceneSink {
+    record: ViewportRecorder,
+    cache: Option<ViewportCache>,
+}
+
+impl ViewportSink for SceneSink {
+    type Child = Scene;
+    fn cache_enabled(&self) -> bool {
+        self.cache.is_some()
+    }
+    fn begin(&self, _: ViewportPlacement) -> Scene {
+        Scene::new()
+    }
+    fn lookup(&self, key: ViewportKey) -> Option<Scene> {
+        (self.cache?)(key, None)
+    }
+    fn store(&self, key: ViewportKey, child: &Scene) {
+        if let Some(cache) = self.cache {
+            cache(key, Some(child));
+        }
+    }
+    fn finish(&self, parent: &mut impl PaintScene, p: ViewportPlacement, mut child: Scene) {
+        (self.record)(p.node, p.bounds, p.offset, p.origin, p.travel, &mut child);
+        parent.append_scene(child, kurbo::Affine::IDENTITY);
+    }
+}
+
+/// Paint using a caller-selected child recorder for eligible scrollports.
+pub fn paint_with_sink<V: ViewportSink>(
+    scene: &mut impl PaintScene,
+    doc: &mut BaseDocument,
+    scale: f64,
+    width: u32,
+    height: u32,
+    x_offset: u32,
+    y_offset: u32,
+    sink: Option<V>,
+    retain_scroll_range: bool,
+) {
     // Run `.paint()` on every custom widget in the document (and all subdocuments) ahead of time.
     // This helps us avoid borrow-checker issues as we recurse down the tree (`.paint()` require `&mut self`).
     //
@@ -109,8 +192,7 @@ pub fn paint_with_viewports(
         y_offset as f64,
         &custom_widget_scenes,
     );
-    generator.viewport_cache = cache;
-    generator.viewport_recorder = recorder;
+    generator.sink = sink;
     generator.retain_scroll_range = retain_scroll_range;
     generator.paint_scene(scene);
 
@@ -229,7 +311,8 @@ pub fn record_scroll_scene(doc: &mut BaseDocument) -> Option<ScrollScene> {
     let mut before = Scene::new();
     let mut widgets = HashMap::new();
     build_custom_widget_scenes(&mut widgets, doc, &mut before, scale);
-    let mut painter = BlitzDomPainter::new(doc, scale, width, height, 0., 0., &widgets);
+    let mut painter =
+        BlitzDomPainter::<SceneSink>::new(doc, scale, width, height, 0., 0., &widgets);
     // Keep layer coordinates and coverage invariant as the host samples
     // the animation. A compositor can reuse the raster across commits.
     let travel = (animation.destination_y() - animation.origin_y()).abs();

@@ -9,7 +9,7 @@ use style::values::generics::basic_shape::{
 };
 use style::values::generics::position::{GenericPosition, GenericPositionOrAuto};
 
-impl ElementCx<'_, '_> {
+impl<V: crate::ViewportSink> ElementCx<'_, '_, V> {
     /// Compute the rectangle (in scaled pixels, relative to the border box origin) described by
     /// the CSS 2 `clip` property, if it applies. `clip` only applies to absolutely positioned
     /// elements; `auto` components resolve to the corresponding border box edge.

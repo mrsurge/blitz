@@ -145,7 +145,7 @@ fn sample_points_along_path(path: &BezPath, spacing: f64, count: usize) -> Vec<P
     points
 }
 
-impl ElementCx<'_, '_> {
+impl<V: crate::ViewportSink> ElementCx<'_, '_, V> {
     /// Draw all borders for a node
     pub(crate) fn draw_border(&self, scene: &mut impl PaintScene) {
         let style = &*self.style;

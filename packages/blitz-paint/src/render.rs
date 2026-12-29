@@ -114,12 +114,11 @@ impl<'a> PhysicalTracks<'a> {
 
 /// A short-lived struct which holds a bunch of parameters for rendering a scene so
 /// that we don't have to pass them down as parameters
-pub struct BlitzDomPainter<'dom, 'a> {
+pub struct BlitzDomPainter<'dom, 'a, V: crate::ViewportSink> {
     /// Input parameters (read only) for generating the Scene
     pub(crate) retain_scroll_range: bool,
-    pub(crate) viewport_cache: Option<crate::ViewportCache>,
+    pub(crate) sink: Option<V>,
     volatile_descendants: std::cell::Cell<usize>,
-    pub(crate) viewport_recorder: Option<crate::ViewportRecorder>,
     pub(crate) scroll_target: Option<(NodeId, f64, f64)>,
     pub(crate) dom: &'dom BaseDocument,
     pub(crate) scale: f64,
@@ -149,7 +148,7 @@ pub struct BlitzDomPainter<'dom, 'a> {
     pub(crate) custom_widget_scenes: &'a CustomWidgetSceneMap,
 }
 
-impl<'dom, 'a> BlitzDomPainter<'dom, 'a> {
+impl<'dom, 'a, V: crate::ViewportSink> BlitzDomPainter<'dom, 'a, V> {
     /// Create a new BlitzDomPainter for the given document
     pub fn new(
         dom: &'dom BaseDocument,
@@ -188,9 +187,8 @@ impl<'dom, 'a> BlitzDomPainter<'dom, 'a> {
 
         Self {
             retain_scroll_range: false,
-            viewport_cache: None,
+            sink: None,
             volatile_descendants: Default::default(),
-            viewport_recorder: None,
             scroll_target: None,
             dom,
             scale,
@@ -612,7 +610,7 @@ impl<'dom, 'a> BlitzDomPainter<'dom, 'a> {
 
         // Never retain a parent over a nested scroller, widget or form
         // control. These can change independently of subtree style damage.
-        if self.viewport_cache.is_some()
+        if self.sink.as_ref().is_some_and(|sink| sink.cache_enabled())
             && (custom_widget_scene.is_some()
                 || is_text_input
                 // Clipped labels and auto boxes that fit are stationary.
@@ -840,7 +838,7 @@ impl<'dom, 'a> BlitzDomPainter<'dom, 'a> {
                                             ));
                                         cx.draw_children(scene, layer_transform, overscan, None);
                                         crate::scroll_boundary(scene);
-                                    } else if let Some(record) = self.viewport_recorder
+                                    } else if let Some(sink) = &self.sink
                                         && should_clip
                                         && !is_text_input
                                         && !node.flags.is_inline_root()
@@ -896,7 +894,13 @@ impl<'dom, 'a> BlitzDomPainter<'dom, 'a> {
                                         } else {
                                             (y, 0.)
                                         };
-                                        let mut contents = anyrender::Scene::new();
+                                        let placement = crate::ViewportPlacement {
+                                            node: node_id,
+                                            bounds,
+                                            offset: y,
+                                            origin,
+                                            travel,
+                                        };
                                         let transform = if travel > 0. {
                                             unscrolled_transform.then_translate(Vec2::new(
                                                 -node.scroll_offset().x * self.scale,
@@ -905,47 +909,41 @@ impl<'dom, 'a> BlitzDomPainter<'dom, 'a> {
                                         } else {
                                             cx.transform
                                         };
-                                        let cache = self.viewport_cache.and_then(|cache| {
-                                            if travel == 0. {
-                                                return None;
-                                            }
-                                            Some((
-                                                cache,
-                                                crate::ViewportKey {
-                                                    document: self.dom.id(),
-                                                    node: node_id,
-                                                    revision: node.subtree_paint_revision,
-                                                    resources: self
-                                                        .dom
-                                                        .viewport_resource_revision()?,
-                                                    bounds,
-                                                    clip: child_clip_rect,
-                                                    transform,
-                                                    travel,
-                                                    scale: self.scale,
-                                                },
-                                            ))
-                                        });
-                                        if let Some(saved) = cache.and_then(|(f, key)| f(key, None))
-                                        {
-                                            contents = saved;
-                                        } else {
-                                            let generation = self.volatile_descendants.get();
-                                            cx.draw_children(
-                                                &mut contents,
+                                        let key = (travel > 0. && sink.cache_enabled())
+                                            .then(|| self.dom.viewport_resource_revision())
+                                            .flatten()
+                                            .map(|resources| crate::ViewportKey {
+                                                document: self.dom.id(),
+                                                node: node_id,
+                                                revision: node.subtree_paint_revision,
+                                                resources,
+                                                bounds,
+                                                clip: child_clip_rect,
                                                 transform,
-                                                child_clip_rect
-                                                    .union(child_clip_rect + Vec2::new(0., travel)),
-                                                None,
-                                            );
-                                            if generation == self.volatile_descendants.get()
-                                                && let Some((f, key)) = cache
-                                            {
-                                                f(key, Some(&contents));
-                                            }
-                                        }
-                                        record(node_id, bounds, y, origin, travel, &mut contents);
-                                        scene.append_scene(contents, Affine::IDENTITY);
+                                                travel,
+                                                scale: self.scale,
+                                            });
+                                        let contents = key
+                                            .and_then(|key| sink.lookup(key))
+                                            .unwrap_or_else(|| {
+                                                let mut contents = sink.begin(placement);
+                                                let generation = self.volatile_descendants.get();
+                                                cx.draw_children(
+                                                    &mut contents,
+                                                    transform,
+                                                    child_clip_rect.union(
+                                                        child_clip_rect + Vec2::new(0., travel),
+                                                    ),
+                                                    None,
+                                                );
+                                                if generation == self.volatile_descendants.get()
+                                                    && let Some(key) = key
+                                                {
+                                                    sink.store(key, &contents);
+                                                }
+                                                contents
+                                            });
+                                        sink.finish(scene, placement, contents);
                                     } else {
                                         cx.draw_children(
                                             scene,
@@ -1020,7 +1018,7 @@ impl<'dom, 'a> BlitzDomPainter<'dom, 'a> {
         layout: Layout,
         transform: Affine,
         custom_widget_scene: Option<&'a Scene>,
-    ) -> ElementCx<'dom, 'a> {
+    ) -> ElementCx<'dom, 'a, V> {
         let style = node
             .stylo_element_data()
             .primary_styles()
@@ -1095,8 +1093,8 @@ fn to_peniko_image(image: &RasterImageData, quality: peniko::ImageQuality) -> pe
 }
 
 /// A context of loaded and hot data to draw the element from
-struct ElementCx<'dom, 'a> {
-    context: &'dom BlitzDomPainter<'dom, 'a>,
+struct ElementCx<'dom, 'a, V: crate::ViewportSink> {
+    context: &'dom BlitzDomPainter<'dom, 'a, V>,
     frame: CssBox,
     style: style::servo_arc::Arc<ComputedValues>,
     scale: f64,
@@ -1117,7 +1115,7 @@ fn convert_rect(rect: &parley::BoundingBox) -> kurbo::Rect {
     peniko::kurbo::Rect::new(rect.x0, rect.y0, rect.x1, rect.y1)
 }
 
-impl ElementCx<'_, '_> {
+impl<V: crate::ViewportSink> ElementCx<'_, '_, V> {
     #[cfg(feature = "scrollbars")]
     fn paint_scrollbars(&self, scene: &mut impl PaintScene) {
         #[cfg(feature = "persistent-scrollbars")]
@@ -1937,7 +1935,7 @@ impl ElementCx<'_, '_> {
             let initial_y = translation.y + content_box.origin().y;
             // let transform = self.transform.then_translate(Vec2 { x, y });
 
-            let painter = BlitzDomPainter::new(
+            let painter = BlitzDomPainter::<V>::new(
                 &sub_doc,
                 scale,
                 width,
@@ -1975,8 +1973,8 @@ impl ElementCx<'_, '_> {
         }
     }
 }
-impl<'dom, 'a> std::ops::Deref for ElementCx<'dom, 'a> {
-    type Target = BlitzDomPainter<'dom, 'a>;
+impl<'dom, 'a, V: crate::ViewportSink> std::ops::Deref for ElementCx<'dom, 'a, V> {
+    type Target = BlitzDomPainter<'dom, 'a, V>;
     fn deref(&self) -> &Self::Target {
         self.context
     }

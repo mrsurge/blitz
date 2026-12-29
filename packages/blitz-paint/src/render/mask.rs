@@ -28,7 +28,7 @@ use style::properties::generated::longhands::mask_composite::single_value::compu
 use style::properties::generated::longhands::mask_mode::single_value::computed_value::T as StyloMaskMode;
 use style::values::generics::image::GenericImage;
 
-impl ElementCx<'_, '_> {
+impl<V: crate::ViewportSink> ElementCx<'_, '_, V> {
     /// Whether the element has any CSS `mask-image` layers
     pub(super) fn has_css_mask(&self) -> bool {
         self.style

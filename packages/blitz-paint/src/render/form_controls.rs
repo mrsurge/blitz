@@ -6,7 +6,7 @@ use blitz_dom::local_name;
 use kurbo::{Affine, BezPath, Cap, Circle, Join, Point, RoundedRect, Stroke, Vec2};
 use peniko::Fill;
 
-impl ElementCx<'_, '_> {
+impl<V: crate::ViewportSink> ElementCx<'_, '_, V> {
     pub(super) fn draw_input(&self, scene: &mut impl PaintScene) {
         if self.element.name.local != local_name!("input") {
             return;

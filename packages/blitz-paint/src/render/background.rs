@@ -127,7 +127,7 @@ impl<'a> ImageLayerStyles<'a> {
     }
 }
 
-impl ElementCx<'_, '_> {
+impl<V: crate::ViewportSink> ElementCx<'_, '_, V> {
     /// The color uses the last layer's clip, regardless of image opacity.
     /// A propagated canvas background is not painted by this box.
     pub(super) fn opaque_border_background(&self) -> bool {

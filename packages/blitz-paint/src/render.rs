@@ -135,6 +135,10 @@ pub struct BlitzDomPainter<'dom, 'a> {
     pub(crate) hovered_scrollbar: Option<blitz_dom::node::ScrollbarRef>,
     #[cfg(feature = "scrollbars")]
     pub(crate) scrollbar_drag_target: Option<blitz_dom::node::ScrollbarRef>,
+    // One paint pass only. A rail follows the last positive-z descendant
+    // lifted out of its scrollport, before unrelated higher siblings.
+    #[cfg(feature = "persistent-scrollbars")]
+    pending_rails: RefCell<HashMap<NodeId, Vec<(NodeId, Scene)>>>,
     pub(crate) layer_manager: LayerManager,
     /// Reusable scratch allocations shared by all text layouts painted for this document.
     pub(crate) draw_text_context: RefCell<DrawTextContext>,
@@ -200,6 +204,8 @@ impl<'dom, 'a> BlitzDomPainter<'dom, 'a> {
             hovered_scrollbar: dom.hovered_scrollbar(),
             #[cfg(feature = "scrollbars")]
             scrollbar_drag_target: dom.scrollbar_drag_target(),
+            #[cfg(feature = "persistent-scrollbars")]
+            pending_rails: Default::default(),
             layer_manager,
             draw_text_context: RefCell::new(DrawTextContext::default()),
             selection_ranges,
@@ -956,7 +962,7 @@ impl<'dom, 'a> BlitzDomPainter<'dom, 'a> {
                         // clipped content.
                         cx.transform = unscrolled_transform;
                         #[cfg(feature = "scrollbars")]
-                        cx.draw_scrollbars(scene);
+                        cx.paint_scrollbars(scene);
                         if should_clip {
                             cx.draw_outline(scene);
                         }
@@ -1103,6 +1109,41 @@ fn convert_rect(rect: &parley::BoundingBox) -> kurbo::Rect {
 }
 
 impl ElementCx<'_, '_> {
+    #[cfg(feature = "scrollbars")]
+    fn paint_scrollbars(&self, scene: &mut impl PaintScene) {
+        #[cfg(feature = "persistent-scrollbars")]
+        if self.node.is_scroll_container() && !self.node.sc_contribution_cache.borrow().is_empty() {
+            // Match StackingContext's stable z sort. Exclude fixed/absolute
+            // descendants whose containing block escapes this scrollport.
+            let entries = self.node.sc_contribution_cache.borrow();
+            if let Some(last) = entries
+                .iter()
+                .filter(|entry| {
+                    entry.z_index > 0
+                        && self
+                            .node
+                            .tree()
+                            .get(entry.node_id)
+                            .is_some_and(|child| !child.escapes_overflow_clip(self.node))
+                })
+                .max_by_key(|entry| entry.z_index)
+            {
+                let mut rail = Scene::new();
+                self.draw_scrollbars(&mut rail);
+                if !rail.commands.is_empty() {
+                    self.context
+                        .pending_rails
+                        .borrow_mut()
+                        .entry(last.node_id)
+                        .or_default()
+                        .push((self.node.id, rail));
+                }
+                return;
+            }
+        }
+        self.draw_scrollbars(scene);
+    }
+
     /// Paint overlay scrollbar thumbs for scroll containers: `overflow:
     /// scroll`, or `auto` when the content overflows (never `hidden`/`clip`,
     /// which scroll only programmatically). Thumbs appear on scroll and fade
@@ -1124,6 +1165,11 @@ impl ElementCx<'_, '_> {
             }
         };
 
+        #[cfg(feature = "persistent-scrollbars")]
+        let (custom_thumb, custom_track) = (
+            custom_thumb.or(Some(Color::from_rgba8(170, 170, 170, 255))),
+            custom_track.or(Some(Color::from_rgba8(34, 34, 34, 136))),
+        );
         let drag_target = self.context.scrollbar_drag_target;
         let hovered_thumb = self.context.hovered_scrollbar;
 
@@ -1553,6 +1599,59 @@ impl ElementCx<'_, '_> {
                     }
                 } else {
                     self.render_node(scene, id, transform, clip_rect);
+                }
+            }
+            #[cfg(feature = "persistent-scrollbars")]
+            if hoisted && let Some(rails) = self.context.pending_rails.borrow_mut().remove(&id) {
+                // Intermediate clips were pushed from inner to outer. Release
+                // them before replaying each rail under its own ancestor clips.
+                for _ in 0..pushed {
+                    self.layer_manager.maybe_pop_layer(scene, true);
+                }
+                pushed = 0;
+                for (owner, rail) in rails {
+                    let mut clips = 0;
+                    let mut parent = self.node.tree()[owner].containing_block();
+                    while let Some(cb) = parent {
+                        if cb == self.node.id {
+                            break;
+                        }
+                        let node = &self.node.tree()[cb];
+                        if node.layout_parent.get().is_none() {
+                            break;
+                        }
+                        if let Some(styles) = node.primary_styles() {
+                            let axes = self.clipped_axes(node, &styles);
+                            if axes.x || axes.y {
+                                let pos = node.absolute_position(0., 0.);
+                                let root = self.node.absolute_position(0., 0.);
+                                let scroll = node.scroll_offset();
+                                let t = parent_style_transform.pre_translate(
+                                    Vec2::new(
+                                        f64::from(pos.x - root.x) + scroll.x,
+                                        f64::from(pos.y - root.y) + scroll.y,
+                                    ) * self.scale,
+                                );
+                                let cx = self.element_cx(node, *node.final_layout(), t, None);
+                                let shape = overflow_clip_shape(&cx.frame, axes);
+                                clips += usize::from(self.layer_manager.maybe_push_layer(
+                                    scene,
+                                    true,
+                                    BlendMode::default(),
+                                    1.,
+                                    t,
+                                    &shape,
+                                    None,
+                                    None,
+                                ));
+                            }
+                        }
+                        parent = node.containing_block();
+                    }
+                    rail.replay(scene, Affine::IDENTITY);
+                    for _ in 0..clips {
+                        self.layer_manager.maybe_pop_layer(scene, true);
+                    }
                 }
             }
             for _ in 0..pushed {

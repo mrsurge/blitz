@@ -20,6 +20,7 @@ apple-font-embolden = []
 # drag/hover interaction in blitz-dom (off by default while the feature
 # matures).
 scrollbars = ["blitz-dom/scrollbars"]
+persistent-scrollbars = ["scrollbars", "blitz-dom/persistent-scrollbars"]
 
 [dependencies]
 # Blitz dependencies

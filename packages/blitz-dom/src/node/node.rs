@@ -1545,6 +1545,17 @@ impl Node {
             };
             x -= node.scroll_offset().x as f32;
             y -= node.scroll_offset().y as f32;
+            // An overlay rail wins over hoisted descendants, just as it
+            // does over ordinary children in hit_inner. Let the regular
+            // descent resolve the actual scrollbar and local coordinates.
+            if cfg!(feature = "persistent-scrollbars")
+                && node.scrollbar_at_local(x.into(), y.into()).is_some()
+                && !node.primary_styles().is_some_and(|style| {
+                    style.clone_pointer_events() == style::computed_values::pointer_events::T::None
+                })
+            {
+                return true;
+            }
             if node.clips_hit(x, y) {
                 return true;
             }
@@ -1676,12 +1687,23 @@ impl Node {
         // Descendants overwrite, so the innermost scroll container's thumb
         // wins. Thumb coords are border-box relative (unscrolled).
         if matches_self
+            && !pointer_events_none
             && let Some(sb) = self.scrollbar_at_local(
                 (x - self.scroll_offset().x as f32) as f64,
                 (y - self.scroll_offset().y as f32) as f64,
             )
         {
             *scrollbar = Some(sb);
+            // The overlay paints above descendants. Stop before an underlying
+            // child can replace the target or receive a click through the rail.
+            if cfg!(feature = "persistent-scrollbars") {
+                return Some(HitResult {
+                    node_id: self.id,
+                    x: x - self.scroll_offset().x as f32,
+                    y: y - self.scroll_offset().y as f32,
+                    is_text: false,
+                });
+            }
         }
 
         // Text clusters and callers of the returned coordinates work in the

@@ -2400,6 +2400,9 @@ impl BaseDocument {
     /// timings); the pointer resting on a thumb, or dragging it, holds them
     /// visible.
     pub fn scrollbar_opacity(&self, node_id: NodeId) -> f32 {
+        if cfg!(feature = "persistent-scrollbars") {
+            return 1.0;
+        }
         let interacting = |scrollbar: &crate::node::ScrollbarRef| scrollbar.node_id == node_id;
         if self.hovered_scrollbar.as_ref().is_some_and(interacting)
             || self
@@ -2417,7 +2420,7 @@ impl BaseDocument {
     /// Show `node_id`'s overlay scrollbars at full opacity and restart their
     /// fade-out delay.
     pub(crate) fn show_scrollbars(&mut self, node_id: NodeId) {
-        if cfg!(feature = "scrollbars") {
+        if cfg!(feature = "scrollbars") && !cfg!(feature = "persistent-scrollbars") {
             self.scrollbar_activity.insert(node_id, Instant::now());
         }
     }
@@ -2449,6 +2452,52 @@ impl BaseDocument {
             .root_element()
             .hit_inner(x, y, self.viewport().scale_f64(), &mut scrollbar);
         (hit, scrollbar)
+    }
+
+    /// Scrollbar owner, horizontal axis, initial offset, drag scale and
+    /// signed page step. Use the transformed hit coordinates from paint order.
+    #[cfg(feature = "persistent-scrollbars")]
+    pub fn scrollbar_press(&self, x: f64, y: f64) -> Option<(NodeId, bool, f64, f64, f64)> {
+        let scroll = self.viewport_scroll();
+        let (hit, bar) = self.hit_with_scrollbar((x + scroll.x) as f32, (y + scroll.y) as f32);
+        let (hit, bar) = (hit?, bar?);
+        if hit.node_id != bar.node_id {
+            return None;
+        }
+        let node = self.get_node(bar.node_id)?;
+        let thumb = node.scrollbar_thumb(bar.axis)?;
+        let horizontal = bar.axis == taffy::AbsoluteAxis::Horizontal;
+        let (pos, start, end, offset, page) = if horizontal {
+            (
+                hit.x as f64,
+                thumb.x0,
+                thumb.x1,
+                node.scroll_offset().x,
+                node.client_width(),
+            )
+        } else {
+            (
+                hit.y as f64,
+                thumb.y0,
+                thumb.y1,
+                node.scroll_offset().y,
+                node.client_height(),
+            )
+        };
+        let step = if pos < start {
+            -1.
+        } else if pos >= end {
+            1.
+        } else {
+            0.
+        };
+        Some((
+            bar.node_id,
+            horizontal,
+            offset,
+            node.scrollbar_drag_ratio(bar.axis),
+            step * f64::from(page),
+        ))
     }
 
     pub fn set_hover_to(&mut self, x: f32, y: f32) -> bool {
@@ -2942,6 +2991,9 @@ impl BaseDocument {
     }
 
     pub fn get_cursor(&self) -> Option<CursorIcon> {
+        if self.hovered_scrollbar.is_some() {
+            return Some(CursorIcon::Default);
+        }
         // Prefer the precise hit node: `cursor` and `user-select` may be set on
         // a pseudo-element or resolved on an anonymous box, and text hits carry
         // is_text via the hit node. Fall back to the canonical hover node if

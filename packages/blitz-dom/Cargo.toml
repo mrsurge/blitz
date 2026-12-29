@@ -39,6 +39,7 @@ file-input = []
 # Overlay-scrollbar thumb interaction (drag + hover tracking). Normally
 # enabled through `blitz-paint/scrollbars`, which paints the thumbs.
 scrollbars = []
+persistent-scrollbars = ["scrollbars"]
 parallel-construct = []
 log-phase-times = ["debug_timer/enable"]
 # Report DOM mutations to a `DevtoolsProvider` (e.g. for a remote inspector)

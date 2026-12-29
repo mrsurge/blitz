@@ -121,7 +121,11 @@ impl Node {
     /// if there is no scrollable overflow in that axis.
     pub fn scrollbar_thumb(&self, axis: AbsoluteAxis) -> Option<KurboRect> {
         // Matches Chromium's overlay thumb in its interactive state.
-        const THUMB_THICKNESS: f64 = 10.0;
+        const THUMB_THICKNESS: f64 = if cfg!(feature = "persistent-scrollbars") {
+            8.
+        } else {
+            10.
+        };
         const THIN_THUMB_THICKNESS: f64 = 6.0;
         const THUMB_MARGIN: f64 = 2.0;
         const MIN_THUMB_LENGTH: f64 = 32.0;
@@ -131,7 +135,7 @@ impl Node {
             AbsoluteAxis::Horizontal => (max.x - min.x, min.x),
             AbsoluteAxis::Vertical => (max.y - min.y, min.y),
         };
-        if scroll_extent <= 0.5 {
+        if scroll_extent <= 0.5 && !cfg!(feature = "persistent-scrollbars") {
             return None;
         }
 
@@ -145,10 +149,17 @@ impl Node {
             AbsoluteAxis::Horizontal => (port.width(), self.scroll_offset().x),
             AbsoluteAxis::Vertical => (port.height(), self.scroll_offset().y),
         };
+        if viewport_len <= 0. || port.width().min(port.height()) < thickness + THUMB_MARGIN {
+            return None;
+        }
         let thumb_len = (viewport_len * viewport_len / (viewport_len + scroll_extent))
             .max(MIN_THUMB_LENGTH)
             .min(viewport_len);
-        let progress = ((scroll_offset - scroll_min) / scroll_extent).clamp(0.0, 1.0);
+        let progress = if scroll_extent > 0.5 {
+            ((scroll_offset - scroll_min) / scroll_extent).clamp(0.0, 1.0)
+        } else {
+            0.
+        };
         // Round a sub-pixel displacement up to a whole pixel so any nonzero
         // scroll visibly moves the thumb off the origin.
         let thumb_start = match progress * (viewport_len - thumb_len) {
@@ -210,7 +221,15 @@ impl Node {
                 continue;
             }
             if let Some(thumb) = self.scrollbar_thumb(axis)
-                && thumb.contains(kurbo::Point::new(x, y))
+                && (thumb.contains(kurbo::Point::new(x, y))
+                    || (cfg!(feature = "persistent-scrollbars") && {
+                        let port = self.scrollport();
+                        port.contains(kurbo::Point::new(x, y))
+                            && match axis {
+                                AbsoluteAxis::Vertical => x >= thumb.x0 && x < thumb.x1,
+                                AbsoluteAxis::Horizontal => y >= thumb.y0 && y < thumb.y1,
+                            }
+                    }))
             {
                 return Some(ScrollbarRef {
                     node_id: self.id,

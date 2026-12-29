@@ -334,6 +334,20 @@ impl<'dom, 'a> BlitzDomPainter<'dom, 'a> {
         tree: &anyrender_svg::usvg::Tree,
         transform: Affine,
     ) {
+        // Retained scroll scenes can record content beyond the current window.
+        // Keep isolation local to the SVG ink (including strokes and filters).
+        // The enclosing scrollport clips the result at presentation time.
+        let Some(ink) = tree.root().abs_layer_bounding_box() else {
+            return;
+        };
+        let bounds = transform
+            .transform_rect_bbox(Rect::new(
+                ink.left() as f64,
+                ink.top() as f64,
+                ink.right() as f64,
+                ink.bottom() as f64,
+            ))
+            .expand();
         // `1.0 - EPSILON` stops the layer from being demoted to a non-isolating clip layer.
         self.layer_manager.maybe_with_layer(
             scene,
@@ -341,12 +355,7 @@ impl<'dom, 'a> BlitzDomPainter<'dom, 'a> {
             BlendMode::default(),
             1.0 - f32::EPSILON,
             Affine::IDENTITY,
-            &Rect::new(
-                self.initial_x,
-                self.initial_y,
-                self.initial_x + self.width as f64,
-                self.initial_y + self.height as f64,
-            ),
+            &bounds,
             None,
             None,
             |scene| anyrender_svg::render_svg_tree(scene, tree, transform),

@@ -55,6 +55,63 @@ impl LayerManager {
         filter: Option<Arc<Filter>>,
         backdrop_filter: Option<Arc<Filter>>,
     ) -> bool {
+        self.push_if(condition, || {
+            // Actually push the layer
+            if blend_mode == BlendMode::default()
+                && opacity == 1.0
+                && filter.is_none()
+                && backdrop_filter.is_none()
+            {
+                scene.push_clip_layer(Fill::NonZero, transform, shape);
+            } else {
+                scene.push_layer(
+                    Fill::NonZero,
+                    blend_mode,
+                    opacity,
+                    transform,
+                    shape,
+                    filter,
+                    backdrop_filter,
+                );
+            };
+        })
+    }
+
+    pub(crate) fn maybe_push_overflow_clip(
+        &self,
+        scene: &mut impl PaintScene,
+        sink: Option<&impl crate::ViewportSink>,
+        condition: bool,
+        transform: Affine,
+        shape: &anyrender::NonUniformRoundedRect,
+    ) -> bool {
+        self.push_if(condition, || {
+            let clip = crate::OverflowClip {
+                shape: *shape,
+                transform,
+            };
+            match sink {
+                Some(sink) => sink.push_overflow_clip(scene, clip),
+                None => clip.push(scene),
+            }
+        })
+    }
+
+    pub(crate) fn with_overflow_clip<S: PaintScene>(
+        &self,
+        scene: &mut S,
+        sink: Option<&impl crate::ViewportSink>,
+        condition: bool,
+        transform: Affine,
+        shape: &anyrender::NonUniformRoundedRect,
+        paint: impl FnOnce(&mut S),
+    ) {
+        let pushed = self.maybe_push_overflow_clip(scene, sink, condition, transform, shape);
+        paint(scene);
+        self.maybe_pop_layer(scene, pushed);
+    }
+
+    fn push_if(&self, condition: bool, push: impl FnOnce()) -> bool {
         if !condition {
             return false;
         }
@@ -66,24 +123,7 @@ impl LayerManager {
             return false;
         }
 
-        // Actually push the layer
-        if blend_mode == BlendMode::default()
-            && opacity == 1.0
-            && filter.is_none()
-            && backdrop_filter.is_none()
-        {
-            scene.push_clip_layer(Fill::NonZero, transform, shape);
-        } else {
-            scene.push_layer(
-                Fill::NonZero,
-                blend_mode,
-                opacity,
-                transform,
-                shape,
-                filter,
-                backdrop_filter,
-            );
-        };
+        push();
 
         // Update accounting
         self.layers_used.update(|x| x + 1);

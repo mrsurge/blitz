@@ -114,10 +114,28 @@ pub struct ViewportPlacement {
     pub travel: f64,
 }
 
+/// Resolved overflow geometry before conversion to a generic path.
+#[derive(Clone, Copy)]
+pub struct OverflowClip {
+    pub shape: anyrender::NonUniformRoundedRect,
+    pub transform: kurbo::Affine,
+}
+
+impl OverflowClip {
+    pub fn push(self, scene: &mut impl PaintScene) {
+        scene.push_clip_layer(peniko::Fill::NonZero, self.transform, &self.shape);
+    }
+}
+
 /// The sink owns child recording and placement. Blitz owns eligibility,
 /// cache identity and invalidation. Nested viewports finish before their parent.
 pub trait ViewportSink {
     type Child: PaintScene;
+    /// Emit exactly one clip on the supplied parent or child painter.
+    /// Blitz balances it with the usual PaintScene::pop_layer.
+    fn push_overflow_clip(&self, scene: &mut impl PaintScene, clip: OverflowClip) {
+        clip.push(scene);
+    }
     /// Return false to skip key construction and volatility checks.
     fn cache_enabled(&self) -> bool {
         true

@@ -418,15 +418,12 @@ impl<'dom, 'a, V: crate::ViewportSink> BlitzDomPainter<'dom, 'a, V> {
         } else {
             overflow_clip_shape(&cx.frame, clipped_axes)
         };
-        let pushed = self.layer_manager.maybe_push_layer(
+        let pushed = self.layer_manager.maybe_push_overflow_clip(
             scene,
+            self.sink.as_ref(),
             clipped_axes.x || clipped_axes.y,
-            BlendMode::default(),
-            1.0,
             transform,
             &clip,
-            None,
-            None,
         );
         let transform = self.scrolled_transform(node, transform);
         if node.flags.is_inline_root() {
@@ -791,15 +788,12 @@ impl<'dom, 'a, V: crate::ViewportSink> BlitzDomPainter<'dom, 'a, V> {
                         };
 
                         // Clip layer if box requires clipping. Opacity set to 1.0
-                        self.layer_manager.maybe_with_layer(
+                        self.layer_manager.with_overflow_clip(
                             scene,
+                            self.sink.as_ref(),
                             should_clip,
-                            BlendMode::default(),
-                            1.0, // opacity
                             cx.transform,
                             clip,
-                            None,
-                            None,
                             |scene| {
                                 // Now that background has been drawn, offset pos and cx in order to draw our contents scrolled
                                 let content_position = Point {
@@ -1568,15 +1562,12 @@ impl<V: crate::ViewportSink> ElementCx<'_, '_, V> {
                                 empty = true;
                                 break;
                             }
-                            pushed += usize::from(self.layer_manager.maybe_push_layer(
+                            pushed += usize::from(self.layer_manager.maybe_push_overflow_clip(
                                 scene,
+                                self.sink.as_ref(),
                                 true,
-                                BlendMode::default(),
-                                1.0,
                                 border_transform,
                                 &shape,
-                                None,
-                                None,
                             ));
                         }
                     }
@@ -1592,15 +1583,12 @@ impl<V: crate::ViewportSink> ElementCx<'_, '_, V> {
                     if self.node.tree()[id].escapes_overflow_clip(self.node) {
                         self.render_node(scene, id, transform, outer_rect);
                     } else {
-                        self.layer_manager.maybe_with_layer(
+                        self.layer_manager.with_overflow_clip(
                             scene,
+                            self.sink.as_ref(),
                             true,
-                            BlendMode::default(),
-                            1.0,
                             clip_transform,
                             shape,
-                            None,
-                            None,
                             |scene| self.render_node(scene, id, transform, clip_rect),
                         );
                     }
@@ -1641,15 +1629,12 @@ impl<V: crate::ViewportSink> ElementCx<'_, '_, V> {
                                 );
                                 let cx = self.element_cx(node, *node.final_layout(), t, None);
                                 let shape = overflow_clip_shape(&cx.frame, axes);
-                                clips += usize::from(self.layer_manager.maybe_push_layer(
+                                clips += usize::from(self.layer_manager.maybe_push_overflow_clip(
                                     scene,
+                                    self.sink.as_ref(),
                                     true,
-                                    BlendMode::default(),
-                                    1.,
                                     t,
                                     &shape,
-                                    None,
-                                    None,
                                 ));
                             }
                         }
